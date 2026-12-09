@@ -1,0 +1,5 @@
+.lake/
+build/
+bin/
+data/
+*.olean
