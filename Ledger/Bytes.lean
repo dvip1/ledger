@@ -35,7 +35,7 @@ namespace Ledger
 
 /-- Append a slice `src[off, off+len)`. -/
 @[inline] def pushSlice (b : ByteArray) (src : ByteArray) (off len : Nat) : ByteArray :=
-  src.copySlice off b b.size len
+  src.copySlice off b b.size len false
 
 /-- Decimal digits of a natural number, most significant first (as a list, for proofs). -/
 def natDigits (n : Nat) : List UInt8 :=

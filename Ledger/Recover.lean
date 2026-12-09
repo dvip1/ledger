@@ -9,28 +9,29 @@ answers only after recovery has finished).
    segment, so a torn tail in an old segment is never followed by new frames. -/
 namespace Ledger
 
-/-- Apply one journal record at `p[o..]`; returns the next offset (or `none` if malformed). -/
-def replayRecord (w : World) (p : ByteArray) (o stop : Nat) : Option (World × Nat) :=
-  if o + 5 > stop then none else
+/-- Apply one journal record at `p[o..]`; returns the world and the next offset (`stop` when the
+    record is malformed). The world is always returned (never an `Option`), so the caller holds
+    no second reference to it and every update stays in place. -/
+def replayRecord (w : World) (p : ByteArray) (o stop : Nat) : World × Nat :=
+  if o + 5 > stop then (w, stop) else
   match p.get! o with
   | 1 =>
-    if o + 5 + recSize > stop then none else
+    if o + 5 + recSize > stop then (w, stop) else
     let d := (rd32 p (o+1)).toNat
-    if d ≥ w.nDevs then some (w, o + 5 + recSize) else
+    if d ≥ w.nDevs then (w, o + 5 + recSize) else
     let ts := (rd64 p (o+5)).toInt64
-    if ts ≤ w.lastTs d then some (w, o + 5 + recSize) else   -- defensive: never a duplicate
+    if ts ≤ w.lastTs d then (w, o + 5 + recSize) else   -- defensive: never a duplicate
     let w := w.setLastTs d ts
-    some ({ w with hist := w.hist.modify d (fun h => pushSlice h p (o+5) recSize),
-                   accepted := w.accepted + 1 }, o + 5 + recSize)
-  | _ => none
+    ({ w with hist := w.hist.modify d (fun h => pushSlice h p (o+5) recSize),
+              accepted := w.accepted + 1 }, o + 5 + recSize)
+  | _ => (w, stop)
 
 def replayFrame (w : World) (p : ByteArray) (o stop : Nat) : (fuel : Nat) → World
   | 0 => w
   | fuel+1 =>
     if o ≥ stop then w else
-    match replayRecord w p o stop with
-    | some (w, o') => replayFrame w p o' stop fuel
-    | none => w
+    let (w, o') := replayRecord w p o stop
+    replayFrame w p o' stop fuel
 
 def segName (n : Nat) : String :=
   let s := toString n
@@ -62,11 +63,15 @@ def recover (dir : System.FilePath) : IO World := do
   let segs := (ents.filterMap fun e =>
     if e.fileName.startsWith "seg-" then (e.fileName.drop 4).toNat? else none).qsort (· < ·)
   for s in segs do
+    let t0 ← IO.monoMsNow
     let seg ← IO.FS.readBinFile (dir / "journal" / segName s)
     let (frames, valid) := parseFrames seg 0 #[] seg.size
+    let t1 ← IO.monoMsNow
     if valid < seg.size then IO.eprintln s!"recover: {segName s} torn tail at {valid} of {seg.size}"
     for (o, len) in frames do
       w := replayFrame w seg o (o + len) len
+    let t2 ← IO.monoMsNow
+    IO.eprintln s!"recover: {segName s}: {frames.size} frames, read+parse {t1-t0} ms, replay {t2-t1} ms"
   let next := (segs.back?.map (· + 1)).getD 0
   let low := (segs[0]?).getD next
   IO.eprintln s!"recover: {w.users.size} users, {w.toks.size} tokens, {w.nDevs} devices, {w.accepted} readings, segments {segs.size}"
