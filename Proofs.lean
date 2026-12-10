@@ -9,3 +9,4 @@ import Proofs.Replay
 import Proofs.Journal
 import Proofs.Retire
 import Proofs.Page
+import Proofs.Recovery
