@@ -27,7 +27,9 @@ taskset 0,1; judge on cores 4-15).
 - seed 2, 200 devices, rate 10000/s (plain ring): 51 iterations, 277,578 readings verified, no
   failure (stopped by me at iteration 51 to rebuild; an earlier attempt found the ENOMEM-on-quick-restart
   bug, fixed by retrying `io_uring_queue_init`).
-- seed 3, 50 devices, 100 iterations (SQPOLL ring): see below.
+- seed 3, 50 devices, 100 iterations (SQPOLL ring): PASS. 299,010 acked readings all present and bit-exact;
+  max restart 22 ms; garbage and cut tails included.
+- seed 4, 30 devices, 20 iterations, quiet 0.3 (after the `minOpenSeg` rewrite): PASS, 63,921 readings.
 
 ## Measured numbers (dev machine: 16 threads, Fedora, kernel 7.x; NOT the Lightsail box)
 - M1 (health + 204 for data, dummy register): judge `-tokens` load, server pinned to 2 cores at
@@ -100,9 +102,11 @@ none recorded.
   /readings and /latest against the ack log) and the judge's `-crash-test`.
 
 ## Next step
-1. C6 (record roundtrip) proof: start with C5 (bit writer/reader refinement: `readBits (wfinish (wr w v n)) pos n = v`
-   for n ≤ 57), then per-column lemmas for classify/riceWrite vs riceRead.
-2. Find the cause of the 60k ingest p99 (218 ms): check whether the judge or the server is the bottleneck
-   (perf the server; try the run with judge on fewer devices per process).
-3. Crash fuzzer: tools/ script that kills the server at random points during load and checks /readings
-   against what was acknowledged.
+1. W3 (recovery): prove `Recover` rebuilds `lastTs`/`seq` per device from `parseFrames` output
+   (J1 gives the frame list); start with a model of `replayFrame` over the frames of one segment.
+2. J2 across batches: invariant "every open page's jseg ≥ lowSeg" preserved by `appendReading`
+   (new records go to `w.jseg ≥ lowSeg`), `sealPage` and `scan`.
+3. W4 crash-free (K5 fallback): sealed pages ++ open page of a device = `encodeStream` of its accepted
+   readings split at keyframes; then `decodePage_stream` + `stream_roundtrip` close the query side.
+4. C4: `pushScaled` output parses back with `Spec.Json.parseDecimal`.
+5. Run setup.sh on the target box and repeat the capacity runs there (dev-box numbers only so far).
