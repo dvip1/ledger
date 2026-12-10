@@ -412,14 +412,27 @@ LEAN_EXPORT lean_obj_res lg_run(lean_obj_arg world, b_lean_obj_arg dir, uint32_t
   p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_COOP_TASKRUN |
             IORING_SETUP_CQSIZE | IORING_SETUP_SUBMIT_ALL;
   p.cq_entries = 16384;
-  int rc = io_uring_queue_init_params(4096, &ring, &p);
+  /* After a kill -9 the old ring's memory is released asynchronously; a quick restart can see
+     ENOMEM for a moment. Retry for up to 10 s instead of dying. */
+  int rc = -ENOMEM;
+  for (int attempt = 0; attempt < 100; attempt++) {
+    struct io_uring_params q = p;
+    rc = io_uring_queue_init_params(4096, &ring, &q);
+    if (rc != -ENOMEM && rc != -EAGAIN) { p = q; break; }
+    if (attempt == 0) fprintf(stderr, "ledger: io_uring_queue_init: %s, retrying\n", strerror(-rc));
+    usleep(100 * 1000);
+  }
   if (rc < 0) {
     errno = -rc;
     die("io_uring_queue_init");
   }
   bufs = aligned_alloc(4096, (size_t)NBUF * BUF_SZ);
   if (!bufs) die("bufs");
-  br = io_uring_setup_buf_ring(&ring, NBUF, BGID, 0, &rc);
+  for (int attempt = 0; attempt < 100; attempt++) {
+    br = io_uring_setup_buf_ring(&ring, NBUF, BGID, 0, &rc);
+    if (br || (rc != -ENOMEM && rc != -EAGAIN)) break;
+    usleep(100 * 1000);
+  }
   if (!br) {
     errno = -rc;
     die("io_uring_setup_buf_ring");
