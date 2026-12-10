@@ -19,7 +19,6 @@ theorem encodeRecord_regular (st : ByteArray) (base : Nat) (pt : ByteArray) (po 
       let r := encCols pt km.1 po base km.2 0 st w3.1 w3.2.1 w3.2.2 nCols
       (wfinish r.1, r.2) := by
   simp only [encodeRecord, h0, Bool.false_eq_true, ite_false]
-  rfl
 
 theorem decodeRecord_eq (b : ByteArray) (pos : Nat) (st : ByteArray) (base : Nat) (prevTs : Int64) (out : ByteArray) :
     decodeRecord b pos st base prevTs out =
@@ -34,7 +33,6 @@ theorem decodeRecord_eq (b : ByteArray) (pos : Nat) (st : ByteArray) (base : Nat
         let m := decMask b t.2
         let r := decCols b base m.1 0 m.2 st (push64 out t.1.toUInt64) nCols
         if r.1 > 8 * b.size then none else some ((r.1 + 7) / 8 * 8, r.2.1, r.2.2, t.1) := by
-  unfold decodeRecord decTs decMask
   rfl
 
 theorem encodeRecord_reset (st : ByteArray) (base : Nat) (pt : ByteArray) (po : Nat) (prevTs : Int64)
@@ -45,11 +43,10 @@ theorem encodeRecord_reset (st : ByteArray) (base : Nat) (pt : ByteArray) (po : 
       let r := encResetCols pt po base 0 (resetState st base) w1.1 w1.2.1 w1.2.2 nCols
       (wfinish r.1, r.2) := by
   simp only [encodeRecord, h0, ite_true]
-  rfl
 
 theorem w0_valid : WValid ((ByteArray.emptyWithCapacity 80, 0, 0) : W) := ⟨by decide, by intro j _; simp⟩
 theorem w0_len : wlen ((ByteArray.emptyWithCapacity 80, 0, 0) : W) = 0 := by
-  simp [wlen, ByteArray.emptyWithCapacity_eq_empty]
+  unfold wlen; simp [ByteArray.emptyWithCapacity_eq_empty]; rfl
 
 theorem wlen_le_size (w : W) : wlen w ≤ 8 * (wfinish w).size := by
   rw [size_wfinish]; unfold wlen; omega
@@ -78,7 +75,7 @@ theorem record_rt_regular (st : ByteArray) (base : Nat) (pt : ByteArray) (po : N
   have ok1 := wr_ok _ 0 1 w0_valid (by decide)
   have hl1 : wlen (wr (ByteArray.emptyWithCapacity 80, 0, 0) 0 1) = 1 := by
     rw [wlen_wr _ _ _ w0_valid (by decide), w0_len]; rfl
-  generalize wr (ByteArray.emptyWithCapacity 80, 0, 0) 0 1 = w1 at *
+  generalize hw1 : wr (ByteArray.emptyWithCapacity 80, 0, 0) 0 1 = w1 at *
   have ok2 := encTs_ok w1 ts prevTs ok1.1
   generalize hw2 : encTs w1 ts prevTs = w2 at *
   have ok3 := encMask_ok w2 mask ok2.1
@@ -94,7 +91,7 @@ theorem record_rt_regular (st : ByteArray) (base : Nat) (pt : ByteArray) (po : N
   have hge : 1 ≤ wlen r.1 := by have := E1.1; omega
   rw [if_neg (by omega)]
   have hb0 : readBits b (8 * p) 1 = 0 := by
-    have := readBits_field b (8 * p) _ r.1 0 1 (by omega) w0_valid hH E1
+    have := readBits_field b (8 * p) _ r.1 0 1 (by omega) w0_valid hH (by rw [← hw1] at E1; exact E1)
     rw [w0_len, Nat.add_zero] at this; rw [this]; decide
   rw [hb0]
   simp only [show ((0 : UInt64) == 1) = false from rfl, Bool.false_eq_true, ite_false, h0]
@@ -142,7 +139,7 @@ theorem record_rt_reset (st : ByteArray) (base : Nat) (pt : ByteArray) (po : Nat
   have hge : 1 ≤ wlen r.1 := by have := E1.1; omega
   rw [if_neg (by omega)]
   have hb1 : readBits b (8 * p) 1 = 1 := by
-    have := readBits_field b (8 * p) _ r.1 1 1 (by omega) w0_valid hH (by rw [hw1]; exact E1)
+    have := readBits_field b (8 * p) _ r.1 1 1 (by omega) w0_valid hH (by rw [← hw1] at E1; exact E1)
     rw [w0_len, Nat.add_zero] at this; rw [this]; decide
   rw [hb1]
   simp only [show ((1 : UInt64) == 1) = true from rfl, ite_true]
@@ -150,11 +147,10 @@ theorem record_rt_reset (st : ByteArray) (base : Nat) (pt : ByteArray) (po : Nat
   rw [hl1] at hts
   rw [hts]
   have hl2 : 8 * p + 65 = 8 * p + wlen (buf, acc, n) := by
-    have := ok2.2.2; rw [hw2] at this; omega
+    have := ok2.2.2; omega
   have hc := reset_rt b (8 * p) r.1 pt po base hH nCols 0 (resetState st base) buf acc n
     (push64 out ts.toUInt64) ok2.1 (by rw [hr]; exact Extends.refl _)
   rw [hr, ← hl2] at hc
-  simp only [UInt64.toInt64_toUInt64] at *
   have : ts.toUInt64.toInt64 = ts := by simp
   rw [this, hc]
   dsimp only

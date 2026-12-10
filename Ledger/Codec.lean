@@ -169,30 +169,33 @@ def encCols (pt ks : ByteArray) (po base : Nat) (mask : UInt64) (c : Nat) (st : 
         encCols pt ks po base mask (c+1) st buf acc n fuel
     else ((buf, acc, n), st)
 
+/-- The timestamp field: 1 bit for +1 s, 5 bits for +2..16 s, else 5 + 64 bits. -/
+def encTs (w : W) (ts prevTs : Int64) : W :=
+  let dts := ts - prevTs
+  if dts == 1 then wr w 0 1
+  else if 2 ≤ dts && dts ≤ 16 then wr w ((1 : UInt64) ||| ((dts - 2).toUInt64 <<< 1)) 5
+  else wr64 (wr w 0x1f 5) ts.toUInt64
+
+/-- The exception mask field: 1 bit if empty, else 1 + 64 bits. -/
+def encMask (w : W) (mask : UInt64) : W := if mask == 0 then wr w 1 1 else wr64 (wr w 0 1) mask
+
 /-- Encode one reading (`pt[po..po+264)`: ts i64 ‖ 64 × f32) against the state at `st[base..]`.
     Returns the record bytes and the updated state. A reset record is written when the state is
-    invalid (byte `base` = 0). -/
+    invalid (byte `base` = 0). (Results are taken apart with projections, not pattern matches, so
+    that the proofs never have to unfold the 64-column loops.) -/
 def encodeRecord (st : ByteArray) (base : Nat) (pt : ByteArray) (po : Nat) (prevTs : Int64) :
     ByteArray × ByteArray :=
   let ts := (rd64 pt po).toInt64
-  let w : W := (.emptyWithCapacity 80, 0, 0)
+  let w0 : W := (.emptyWithCapacity 80, 0, 0)
   if st.get! base == 0 then
-    let st := resetState st base
-    let w := wr64 (wr w 1 1) ts.toUInt64
-    let (buf, acc, n) := w
-    let (w, st) := encResetCols pt po base 0 st buf acc n nCols
-    (wfinish w, st)
+    let w1 := wr64 (wr w0 1 1) ts.toUInt64
+    let r := encResetCols pt po base 0 (resetState st base) w1.1 w1.2.1 w1.2.2 nCols
+    (wfinish r.1, r.2)
   else
-    let w := wr w 0 1
-    let dts := ts - prevTs
-    let w := if dts == 1 then wr w 0 1
-      else if 2 ≤ dts && dts ≤ 16 then wr w ((1 : UInt64) ||| ((dts - 2).toUInt64 <<< 1)) 5
-      else wr64 (wr w 0x1f 5) ts.toUInt64
-    let (ks, mask) := classifyCols st pt po base 0 (.emptyWithCapacity (4 * nCols)) 0 nCols
-    let w := if mask == 0 then wr w 1 1 else wr64 (wr w 0 1) mask
-    let (buf, acc, n) := w
-    let (w, st) := encCols pt ks po base mask 0 st buf acc n nCols
-    (wfinish w, st)
+    let km := classifyCols st pt po base 0 (.emptyWithCapacity (4 * nCols)) 0 nCols
+    let w3 := encMask (encTs (wr w0 0 1) ts prevTs) km.2
+    let r := encCols pt km.1 po base km.2 0 st w3.1 w3.2.1 w3.2.2 nCols
+    (wfinish r.1, r.2)
 
 /-! Decoder. Output per reading (`decSize` bytes): ts i64 ‖ 64 × (e u8 ‖ v u32) where v = k for
     e ≤ 9 and the raw float bits for e = 15. -/
@@ -247,28 +250,32 @@ def decCols (b : ByteArray) (base : Nat) (mask : UInt64) (c pos : Nat) (st out :
 @[inline] def rd64bits (b : ByteArray) (pos : Nat) : UInt64 :=
   (readBits b pos 32) ||| (readBits b (pos + 32) 32 <<< 32)
 
+/-- The timestamp field. -/
+def decTs (b : ByteArray) (pos : Nat) (prevTs : Int64) : Int64 × Nat :=
+  if readBits b pos 1 == 0 then (prevTs + 1, pos + 1)
+  else
+    let v := readBits b (pos + 1) 4
+    if v < 15 then (prevTs + (v + 2).toInt64, pos + 5)
+    else ((rd64bits b (pos + 5)).toInt64, pos + 69)
+
+/-- The exception mask field. -/
+def decMask (b : ByteArray) (pos : Nat) : UInt64 × Nat :=
+  if readBits b pos 1 == 1 then ((0 : UInt64), pos + 1) else (rd64bits b (pos + 1), pos + 65)
+
 /-- Decode one record at bit `pos`. Returns (new pos, state, out, ts), or `none` if malformed. -/
 def decodeRecord (b : ByteArray) (pos : Nat) (st : ByteArray) (base : Nat) (prevTs : Int64)
     (out : ByteArray) : Option (Nat × ByteArray × ByteArray × Int64) :=
   if pos + 8 > 8 * b.size then none else
   if readBits b pos 1 == 1 then
-    let st := resetState st base
     let ts := (rd64bits b (pos + 1)).toInt64
-    let (pos, st, out) := decResetCols b base 0 (pos + 65) st (push64 out ts.toUInt64) nCols
-    if pos > 8 * b.size then none else some ((pos + 7) / 8 * 8, st, out, ts)
+    let r := decResetCols b base 0 (pos + 65) (resetState st base) (push64 out ts.toUInt64) nCols
+    if r.1 > 8 * b.size then none else some ((r.1 + 7) / 8 * 8, r.2.1, r.2.2, ts)
   else if st.get! base == 0 then none
   else
-    let pos := pos + 1
-    let (ts, pos) :=
-      if readBits b pos 1 == 0 then (prevTs + 1, pos + 1)
-      else
-        let v := readBits b (pos + 1) 4
-        if v < 15 then (prevTs + (v + 2).toInt64, pos + 5)
-        else ((rd64bits b (pos + 5)).toInt64, pos + 69)
-    let (mask, pos) := if readBits b pos 1 == 1 then ((0 : UInt64), pos + 1)
-      else (rd64bits b (pos + 1), pos + 65)
-    let (pos, st, out) := decCols b base mask 0 pos st (push64 out ts.toUInt64) nCols
-    if pos > 8 * b.size then none else some ((pos + 7) / 8 * 8, st, out, ts)
+    let t := decTs b (pos + 1) prevTs
+    let m := decMask b t.2
+    let r := decCols b base m.1 0 m.2 st (push64 out t.1.toUInt64) nCols
+    if r.1 > 8 * b.size then none else some ((r.1 + 7) / 8 * 8, r.2.1, r.2.2, t.1)
 
 /-- Only the timestamp of a record (no state needed beyond the previous ts). -/
 def recordTs (b : ByteArray) (pos : Nat) (prevTs : Int64) : Int64 :=

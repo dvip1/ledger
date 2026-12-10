@@ -577,21 +577,6 @@ theorem holds_embed (b rec : ByteArray) (p : Nat) (wF : W) (hv : WValid wF) (hre
     rw [hrec, size_wfinish]; unfold wlen at hk; omega
   rw [hemb k this, hrec, bitOf_wfinish _ hv]
 
-/-- The encoder's timestamp field. -/
-def encTs (w : W) (ts prevTs : Int64) : W :=
-  let dts := ts - prevTs
-  if dts == 1 then wr w 0 1
-  else if 2 ≤ dts && dts ≤ 16 then wr w ((1 : UInt64) ||| ((dts - 2).toUInt64 <<< 1)) 5
-  else wr64 (wr w 0x1f 5) ts.toUInt64
-
-/-- The decoder's timestamp field. -/
-def decTs (b : ByteArray) (pos : Nat) (prevTs : Int64) : Int64 × Nat :=
-  if readBits b pos 1 == 0 then (prevTs + 1, pos + 1)
-  else
-    let v := readBits b (pos + 1) 4
-    if v < 15 then (prevTs + (v + 2).toInt64, pos + 5)
-    else ((rd64bits b (pos + 5)).toInt64, pos + 69)
-
 theorem encTs_ok (w : W) (ts prevTs : Int64) (hv : WValid w) : WValid (encTs w ts prevTs) ∧ Extends w (encTs w ts prevTs) := by
   unfold encTs; dsimp only
   split
@@ -651,11 +636,6 @@ theorem ts_rt (b : ByteArray) (P : Nat) (w wF : W) (ts prevTs : Int64) (hv : WVa
       rw [this]
       show (ts, P + wlen w + 69) = (ts, P + (wlen w + 5 + 64))
       congr 1
-
-def encMask (w : W) (mask : UInt64) : W := if mask == 0 then wr w 1 1 else wr64 (wr w 0 1) mask
-
-def decMask (b : ByteArray) (pos : Nat) : UInt64 × Nat :=
-  if readBits b pos 1 == 1 then ((0 : UInt64), pos + 1) else (rd64bits b (pos + 1), pos + 65)
 
 theorem encMask_ok (w : W) (mask : UInt64) (hv : WValid w) : WValid (encMask w mask) ∧ Extends w (encMask w mask) := by
   unfold encMask
