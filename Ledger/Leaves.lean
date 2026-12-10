@@ -18,14 +18,19 @@ def gcmOpenPktRef (keys : ByteArray) (koff : USize) (b : ByteArray) (off : USize
 def gcmOpenPkt (keys : @& ByteArray) (koff : USize) (b : @& ByteArray) (off : USize) : ByteArray :=
   gcmOpenPktRef keys koff b off
 
-/-- CRC-32C (Castagnoli, reflected 0x82F63B78) of `b[off, off+len)`, continuing from `crc`. -/
-def crc32cRef (b : ByteArray) (off len : USize) (crc : UInt32) : UInt32 := Id.run do
-  let mut c := ~~~crc
-  for i in [off.toNat:off.toNat + len.toNat] do
-    c := c ^^^ (b.get! i).toUInt32
-    for _ in [0:8] do
-      c := if c &&& 1 != 0 then (c >>> 1) ^^^ 0x82F63B78 else c >>> 1
-  return ~~~c
+/-- Eight reflected CRC32C (Castagnoli) shift steps. -/
+def crcShift (c : UInt32) : Nat → UInt32
+  | 0 => c
+  | k+1 => crcShift (if c &&& 1 != 0 then (c >>> 1) ^^^ 0x82F63B78 else c >>> 1) k
+
+/-- Fold bytes `b[i, i+n)` into the running (inverted) CRC. -/
+def crcLoop (b : ByteArray) (i : Nat) (c : UInt32) : (n : Nat) → UInt32
+  | 0 => c
+  | n+1 => crcLoop b (i+1) (crcShift (c ^^^ (b.get! i).toUInt32) 8) n
+
+/-- CRC32C of `b[off, off+len)` continuing from `crc` (reference for the SSE4.2 leaf). -/
+def crc32cRef (b : ByteArray) (off len : USize) (crc : UInt32) : UInt32 :=
+  ~~~(crcLoop b off.toNat (~~~crc) len.toNat)
 
 @[extern "lg_crc32c"]
 def crc32c (b : @& ByteArray) (off len : USize) (crc : UInt32) : UInt32 := crc32cRef b off len crc
