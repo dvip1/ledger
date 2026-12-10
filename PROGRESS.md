@@ -32,8 +32,23 @@ taskset 0,1; judge on cores 4-15).
   0.87 s, ./data 86,536,527 B / 1,359,923 accepted = **63.6 B/reading** (measured; 2-minute run, so
   the two 288-B reset records per device weigh ~4 B/reading).
 
-## Theorems
-none yet.
+## Theorems (checked by `tools/check_proofs.sh`; no `sorry` anywhere in Proofs/)
+| Id | Lean name | Status |
+|---|---|---|
+| C1 zigzag roundtrip | `unzigzag_zigzag` | PROVED (uses `bv_decide` native axiom) |
+| C2 wrapping delta | `add_sub_wrap` | PROVED |
+| C3 scale check sound | `decodeVal_scaleOk`, `scaleOkPacked_sound`, `findScale_sound`, `pow10Tab_get` | PROVED |
+| C4 exact JSON (`pushScaled` parses back) | — | NOT PROVED (Spec.Json.parseDecimal written) |
+| C5 bit I/O refinement | — | NOT PROVED |
+| C6 record roundtrip | — | NOT PROVED (tested bit-exact: `--selftest`, 4 data kinds) |
+| C7 stream roundtrip | — | NOT PROVED (tested) |
+| P1+P2+R1 step: accepted ⇒ 301 B, v1, registered, not revoked, opens under Lean GCM spec with current key, ts > lastTs | `checkPacket_accepted`, `gcmOpenPkt_some` | PROVED |
+| O3 revoked ⇒ never accepted | `revoked_never_accepted` | PROVED |
+| O1 owner-only reads | `ownedDev_owner` | PROVED |
+| R1 full (lastTs updated, across crashes), R2 | — | NOT PROVED |
+| O2, A1 | — | NOT PROVED |
+| J1 torn tails, J2 retirement safe, W3, W4, Q1 | — | NOT PROVED (crash-tested with the judge) |
+| H1, H2 HTTP framing | — | NOT PROVED |
 
 ## Known bugs
 none recorded.
