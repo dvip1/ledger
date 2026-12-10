@@ -4,3 +4,4 @@ import Proofs.Bits
 import Proofs.Record
 import Proofs.RecordMain
 import Proofs.Meaning
+import Proofs.Stream
