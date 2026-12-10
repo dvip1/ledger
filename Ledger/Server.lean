@@ -5,6 +5,7 @@ import Ledger.Sha256
 import Ledger.Render
 import Ledger.World
 import Ledger.Store
+import Ledger.Web
 /-! Request handling. `batch` is called by the C loop once per iteration with every ready
 connection's buffered bytes; it returns the responses and the file bytes C must write before
 sending any of them. -/
@@ -291,6 +292,10 @@ def handle (w : World) (c : Ctx) (o : Out) : IO (World × Out) := do
   if m == .post && c.pathIs "/api/v1/logger/register" then return ← handleRegister w c o
   if m == .post && c.pathIs "/api/v1/auth/signup" then return ← handleSignup w c o
   if m == .post && c.pathIs "/api/v1/auth/login" then return ← handleLogin w c o
+  if m == .get && (c.pathIs "/" || c.pathIs "/index.html") then
+    return (w, { o with resp := pushBody o.resp 200 "text/html; charset=utf-8" Web.indexHtml })
+  if m == .get && c.pathIs "/proofs.txt" then
+    return (w, { o with resp := pushBody o.resp 200 "text/plain; charset=utf-8" Web.proofsTxt })
   let isTokens := c.pathIs "/api/v1/tokens"
   let isTokenId := c.pathHas "/api/v1/tokens/"
   let isDevices := c.pathIs "/api/v1/devices"

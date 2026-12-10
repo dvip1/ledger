@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ledger</title>
+<style>
+:root{
+  --ground:#D9DFDC; --panel:#F3F5F4; --ink:#17302B; --soft:#5B6B67; --rule:#B9C3BF;
+  --fresh:#2E8B57; --late:#C8921B; --stale:#B04832; --never:#A3ADA9; --act:#2C5D8A;
+  --ui:"Bahnschrift","DIN Alternate","DIN 2014","Roboto Condensed","Arial Narrow",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--ground);color:var(--ink);font:16px/1.45 var(--ui);font-variant-numeric:tabular-nums}
+a{color:var(--act)}
+button,input{font:inherit;color:inherit}
+button{background:var(--act);color:#fff;border:0;border-radius:3px;padding:.45em 1em;cursor:pointer}
+button.quiet{background:transparent;color:var(--act);padding:.45em .4em}
+button.danger{background:transparent;color:var(--stale);border:1px solid var(--stale)}
+input{background:#fff;border:1px solid var(--rule);border-radius:3px;padding:.45em .6em;min-width:0}
+:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+header{display:flex;align-items:baseline;gap:1.5rem;padding:.9rem 1.5rem;border-bottom:2px solid var(--ink)}
+header h1{font-size:1.5rem;margin:0;font-weight:700;letter-spacing:-.01em}
+header nav{display:flex;gap:1rem;flex:1}
+header nav a{text-decoration:none;color:var(--soft);padding-bottom:.15rem}
+header nav a[aria-current]{color:var(--ink);border-bottom:2px solid var(--ink)}
+main{padding:1.5rem;max-width:1400px}
+h2{font-size:1.25rem;margin:0 0 .75rem;font-weight:600}
+p.note{color:var(--soft);max-width:70ch;margin:.25rem 0 1rem}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:4px;padding:1.25rem}
+.err{color:var(--stale);min-height:1.4em}
+/* sign in */
+#auth{max-width:24rem;margin:10vh auto}
+#auth form{display:grid;gap:.75rem}
+#auth label{display:grid;gap:.25rem;color:var(--soft)}
+#auth .row{display:flex;gap:.5rem;align-items:center}
+/* fleet */
+#tally{display:flex;flex-wrap:wrap;gap:.25rem 1.75rem;margin:0 0 1rem;font-size:1.1rem}
+#tally span b{font-size:1.9rem;font-weight:700;margin-right:.3rem}
+.sw{display:inline-block;width:.8em;height:.8em;border-radius:2px;margin-right:.35em;vertical-align:baseline}
+#wall{display:block;width:100%;image-rendering:pixelated;cursor:crosshair;background:var(--panel);border:1px solid var(--rule);border-radius:4px}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:#fff;padding:.3rem .55rem;border-radius:3px;font-size:.85rem;display:none;white-space:nowrap}
+.groups{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;margin:.6rem 0 0;color:var(--soft);font-size:.9rem}
+/* tokens */
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:600;color:var(--soft);border-bottom:1px solid var(--ink);padding:.4rem .6rem}
+td{border-bottom:1px solid var(--rule);padding:.5rem .6rem;vertical-align:baseline}
+td.num,th.num{text-align:right}
+code{font-family:ui-monospace,"Cascadia Mono",Menlo,monospace;font-size:.9em;background:#fff;padding:.1em .35em;border-radius:2px;border:1px solid var(--rule)}
+tr.revoked td{color:var(--never)}
+#newtok{display:flex;gap:.5rem;margin:0 0 1.25rem;max-width:32rem}
+#newtok input{flex:1}
+/* device */
+.dev-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem 1.5rem;margin-bottom:1rem}
+.dev-head h2{margin:0;font-size:1.6rem}
+#grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px;margin-bottom:1.25rem}
+#grid button{background:var(--panel);color:var(--ink);border:1px solid var(--rule);border-radius:2px;padding:.35rem .4rem;text-align:left;display:grid;line-height:1.2;min-height:3.2rem}
+#grid button small{color:var(--soft);font-size:.72rem}
+#grid button span{font-size:.95rem;overflow:hidden;text-overflow:ellipsis}
+#grid button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+#grid button[aria-pressed=true] small{color:#C9D3CF}
+#chart{width:100%;height:280px;display:block}
+.range{display:flex;gap:.25rem;align-items:center;color:var(--soft)}
+.range button{background:transparent;color:var(--act);padding:.2rem .5rem;border:1px solid transparent}
+.range button[aria-pressed=true]{border-color:var(--act)}
+/* proofs */
+.ok{color:var(--fresh);font-weight:600}
+.no{color:var(--soft)}
+@media (max-width:700px){
+  header{flex-wrap:wrap;gap:.5rem 1rem;padding:.75rem 1rem}
+  main{padding:1rem}
+  #grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .hide-s{display:none}
+}
+@media (prefers-reduced-motion:no-preference){ #grid button{transition:background .15s} }
+</style>
+</head>
+<body>
+<header id="top" hidden>
+  <h1>Ledger</h1>
+  <nav>
+    <a href="#/fleet">Fleet</a>
+    <a href="#/tokens">Tokens</a>
+    <a href="#/proofs">Proofs</a>
+  </nav>
+  <button class="quiet" id="signout">Sign out</button>
+</header>
+<main id="view"></main>
+<div id="tip" role="tooltip"></div>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const view = $("#view");
+const COL = {fresh:"#2E8B57", late:"#C8921B", stale:"#B04832", never:"#A3ADA9"};
+let token = localStorage.getItem("ledger.token");
+let timer = null;
+
+async function api(method, path, body) {
+  const h = {};
+  if (token) h["Authorization"] = "Bearer " + token;
+  if (body !== undefined) h["Content-Type"] = "application/json";
+  const r = await fetch(path, {method, headers: h, body: body === undefined ? undefined : JSON.stringify(body)});
+  if (r.status === 401 && token) { signOut(); throw new Error("Your session ended. Sign in again."); }
+  const t = await r.text();
+  return {status: r.status, ok: r.ok, data: t ? JSON.parse(t) : null};
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtN = n => n.toLocaleString("en-US");
+function fmtAge(a) {
+  if (a < 0) return "never reported";
+  if (a < 60) return a + " s ago";
+  if (a < 3600) return Math.floor(a / 60) + " min ago";
+  if (a < 86400) return Math.floor(a / 3600) + " h ago";
+  return Math.floor(a / 86400) + " d ago";
+}
+function state(age) { return age < 0 ? "never" : age < 3 ? "fresh" : age < 30 ? "late" : "stale"; }
+function signOut() { token = null; localStorage.removeItem("ledger.token"); location.hash = "#/signin"; route(); }
+$("#signout").onclick = signOut;
+
+/* ---------- sign in ---------- */
+function renderAuth() {
+  $("#top").hidden = true;
+  view.innerHTML = `
+  <section id="auth" class="panel">
+    <h2>Sign in to your loggers</h2>
+    <form id="f">
+      <label>Email <input name="email" type="email" autocomplete="username" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required minlength="1"></label>
+      <div class="err" id="e" aria-live="polite"></div>
+      <div class="row"><button type="submit">Sign in</button><button type="button" class="quiet" id="su">Create an account</button></div>
+    </form>
+  </section>`;
+  const f = $("#f"), e = $("#e");
+  const creds = () => ({email: f.email.value.trim(), password: f.password.value});
+  async function login() {
+    const r = await api("POST", "/api/v1/auth/login", creds());
+    if (!r.ok) { e.textContent = "That email and password don't match an account."; return; }
+    token = r.data.access_token; localStorage.setItem("ledger.token", token);
+    location.hash = "#/fleet";
+  }
+  f.onsubmit = ev => { ev.preventDefault(); e.textContent = ""; login().catch(x => e.textContent = x.message); };
+  $("#su").onclick = async () => {
+    e.textContent = "";
+    if (!f.reportValidity()) return;
+    const r = await api("POST", "/api/v1/auth/signup", creds());
+    if (r.status === 409) { e.textContent = "That email already has an account. Sign in instead."; return; }
+    if (!r.ok) { e.textContent = "Use a valid email and a password."; return; }
+    await login();
+  };
+}
+
+/* ---------- fleet wall ---------- */
+async function renderFleet() {
+  view.innerHTML = `
+  <div id="tally" aria-live="polite"></div>
+  <canvas id="wall" height="120" aria-label="One cell per logger, colored by when it last reported"></canvas>
+  <div class="groups" id="groups"></div>
+  <p class="note">Each cell is one logger, grouped by registration token. Green reported in the last 3 s,
+  amber in the last 30 s, red longer ago, grey never. Click a cell to open the logger.</p>`;
+  const cv = $("#wall"), tip = $("#tip");
+  let devs = [], layout = null;
+  async function load() {
+    const [d, t] = await Promise.all([api("GET", "/api/v1/devices"), api("GET", "/api/v1/tokens")]);
+    if (!d.ok) return;
+    const names = new Map((t.data?.tokens || []).map(x => [x.id, x.name]));
+    devs = d.data.devices;
+    devs.sort((a, b) => (+a.token - +b.token) || (a.srno < b.srno ? -1 : 1));
+    draw(names);
+  }
+  function draw(names) {
+    const W = cv.clientWidth, dpr = window.devicePixelRatio || 1;
+    const n = devs.length;
+    const cell = n > 20000 ? 4 : n > 5000 ? 6 : n > 800 ? 10 : 16, gap = cell >= 10 ? 2 : 1;
+    const per = Math.max(1, Math.floor(W / (cell + gap)));
+    // each token group starts on a new row
+    let rows = 0, groups = [], i = 0;
+    while (i < n) {
+      let j = i; while (j < n && devs[j].token === devs[i].token) j++;
+      groups.push({token: devs[i].token, start: i, end: j, row: rows});
+      rows += Math.ceil((j - i) / per) + (cell >= 10 ? 1 : 2); i = j;
+    }
+    const H = Math.max(60, rows * (cell + gap));
+    cv.style.height = H + "px"; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    const cnt = {fresh: 0, late: 0, stale: 0, never: 0};
+    const pos = new Int32Array(n * 2);
+    for (const gr of groups) for (let k = gr.start; k < gr.end; k++) {
+      const s = state(devs[k].age); cnt[s]++;
+      const o = k - gr.start, x = (o % per) * (cell + gap), y = (gr.row + Math.floor(o / per)) * (cell + gap);
+      pos[2 * k] = x; pos[2 * k + 1] = y;
+      g.fillStyle = COL[s]; g.fillRect(x, y, cell, cell);
+    }
+    layout = {cell, gap, per, groups, pos};
+    $("#tally").innerHTML = n === 0
+      ? `<span>No loggers yet. Create a token under <a href="#/tokens">Tokens</a> and register a logger with it.</span>`
+      : [["fresh", "reporting"], ["late", "late"], ["stale", "silent"], ["never", "never reported"]]
+        .map(([k, l]) => `<span><i class="sw" style="background:${COL[k]}"></i><b>${fmtN(cnt[k])}</b>${l}</span>`).join("");
+    $("#groups").innerHTML = groups.map(gr =>
+      `<span>${esc(names.get(gr.token) ?? "token " + gr.token)}: ${fmtN(gr.end - gr.start)}</span>`).join("");
+  }
+  function hit(ev) {
+    if (!layout) return -1;
+    const r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+    const {cell, gap, per, groups} = layout, st = cell + gap;
+    const cx = Math.floor(x / st), cy = Math.floor(y / st);
+    if (cx >= per || x - cx * st >= cell) return -1;
+    for (const gr of groups) {
+      const rr = cy - gr.row, k = gr.start + rr * per + cx;
+      if (rr >= 0 && k < gr.end && k >= gr.start + rr * per) return k;
+    }
+    return -1;
+  }
+  cv.onmousemove = ev => {
+    const k = hit(ev);
+    if (k < 0) { tip.style.display = "none"; return; }
+    const d = devs[k];
+    tip.textContent = `${d.name || d.srno}  ${d.srno}  ${fmtAge(d.age)}`;
+    tip.style.display = "block"; tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px";
+  };
+  cv.onmouseleave = () => tip.style.display = "none";
+  cv.onclick = ev => { const k = hit(ev); if (k >= 0) { tip.style.display = "none"; location.hash = "#/device/" + devs[k].srno; } };
+  await load();
+  timer = setInterval(load, 3000);
+}
+
+/* ---------- tokens ---------- */
+async function renderTokens() {
+  view.innerHTML = `
+  <h2>Registration tokens</h2>
+  <p class="note">A logger registers with a token and belongs to its group. Revoking a token stops every logger in
+  the group from sending readings; their stored readings stay readable.</p>
+  <form id="newtok"><label class="hide-s" for="tn" style="align-self:center;color:var(--soft)">Name</label>
+    <input id="tn" placeholder="Warehouse north" required maxlength="100"><button>Create token</button></form>
+  <div class="err" id="e" aria-live="polite"></div>
+  <div class="panel" style="padding:.25rem .5rem"><table><thead><tr><th>Name</th><th>Token</th><th class="num">Loggers</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>`;
+  async function load() {
+    const r = await api("GET", "/api/v1/tokens");
+    const ts = r.data?.tokens || [];
+    $("#tb").innerHTML = ts.length === 0
+      ? `<tr><td colspan="4">No tokens yet. Create one above, then put it on your loggers.</td></tr>`
+      : ts.map(t => `<tr class="${t.revoked ? "revoked" : ""}"><td>${esc(t.name)}</td><td><code>${esc(t.token)}</code>
+        ${t.revoked ? "" : `<button class="quiet" data-copy="${esc(t.token)}">Copy</button>`}</td>
+        <td class="num">${fmtN(t.devices)}</td>
+        <td class="num">${t.revoked ? "Revoked" : `<button class="danger" data-rev="${esc(t.id)}" data-name="${esc(t.name)}">Revoke</button>`}</td></tr>`).join("");
+  }
+  $("#tb").onclick = async ev => {
+    const b = ev.target.closest("button"); if (!b) return;
+    if (b.dataset.copy) { await navigator.clipboard?.writeText(b.dataset.copy); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1500); }
+    if (b.dataset.rev && confirm(`Revoke "${b.dataset.name}"? Its loggers can no longer send readings.`)) {
+      const r = await api("DELETE", "/api/v1/tokens/" + b.dataset.rev);
+      if (!r.ok) $("#e").textContent = "The token could not be revoked.";
+      load();
+    }
+  };
+  $("#newtok").onsubmit = async ev => {
+    ev.preventDefault();
+    const r = await api("POST", "/api/v1/tokens", {name: $("#tn").value.trim()});
+    if (!r.ok) { $("#e").textContent = "The token could not be created."; return; }
+    $("#tn").value = ""; $("#e").textContent = ""; load();
+  };
+  await load();
+}
+
+/* ---------- device ---------- */
+async function renderDevice(srno) {
+  let sel = +(sessionStorage.getItem("ledger.sensor") || 0), span = 600, last = null;
+  view.innerHTML = `
+  <div class="dev-head"><a href="#/fleet">All loggers</a><h2 id="dn">${esc(srno)}</h2><span id="age" class="note"></span></div>
+  <div id="grid" role="group" aria-label="Latest value of each sensor"></div>
+  <div class="panel">
+    <div class="dev-head" style="margin-bottom:.5rem"><strong id="ct"></strong>
+      <div class="range" role="group" aria-label="Time range">Show last
+        <button data-s="60">1 min</button><button data-s="600">10 min</button><button data-s="3600">1 h</button></div></div>
+    <canvas id="chart" aria-label="Chart of the selected sensor"></canvas>
+    <p class="note" id="cn"></p>
+  </div>`;
+  const grid = $("#grid");
+  grid.innerHTML = Array.from({length: 64}, (_, i) =>
+    `<button data-i="${i}" aria-pressed="${i === sel}"><small>Sensor ${i}</small><span>–</span></button>`).join("");
+  grid.onclick = ev => {
+    const b = ev.target.closest("button"); if (!b) return;
+    sel = +b.dataset.i; sessionStorage.setItem("ledger.sensor", sel);
+    grid.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", +x.dataset.i === sel));
+    chart();
+  };
+  const rb = $(".range");
+  const markRange = () => rb.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.s === span));
+  rb.onclick = ev => { const b = ev.target.closest("button"); if (b) { span = +b.dataset.s; markRange(); chart(); } };
+  markRange();
+  const list = await api("GET", "/api/v1/devices");
+  const me = list.data?.devices.find(d => d.srno === srno);
+  if (me?.name) $("#dn").textContent = me.name;
+  async function latest() {
+    const r = await api("GET", `/api/v1/devices/${srno}/latest`);
+    if (r.status === 404) { $("#age").textContent = "This logger has not sent a reading yet."; return; }
+    if (!r.ok) return;
+    last = r.data;
+    const age = Math.floor(Date.now() / 1000) - last.timestamp;
+    $("#age").textContent = `${srno}, last reading ${fmtAge(Math.max(0, age))} (${new Date(last.timestamp * 1000).toLocaleString()})`;
+    grid.querySelectorAll("button").forEach((b, i) => {
+      const v = last.sensors[i];
+      b.lastElementChild.textContent = v === null ? "not a number" : String(v);
+      b.title = `Sensor ${i}: ${v}`;
+    });
+  }
+  async function chart() {
+    $("#ct").textContent = `Sensor ${sel}`;
+    const to = last ? last.timestamp : Math.floor(Date.now() / 1000), from = to - span + 1;
+    // pages of 1000 (the API limit), oldest first
+    let pts = [], lo = from;
+    for (let guard = 0; guard < 4; guard++) {
+      const r = await api("GET", `/api/v1/devices/${srno}/readings?from=${lo}&to=${to}&limit=1000`);
+      if (!r.ok) break;
+      const rs = r.data.readings; pts.push(...rs.map(x => [x.timestamp, x.sensors[sel]]));
+      if (rs.length < 1000) break; lo = rs[rs.length - 1].timestamp + 1;
+    }
+    drawChart($("#chart"), pts, from, to);
+    $("#cn").textContent = pts.length ? `${fmtN(pts.length)} readings. Values are shown exactly as the logger sent them.` : "No readings in this range.";
+  }
+  await latest(); await chart();
+  timer = setInterval(async () => { await latest(); if (span <= 600) chart(); }, 2000);
+}
+
+function drawChart(cv, pts, from, to) {
+  const W = cv.clientWidth, H = cv.clientHeight, dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const fin = pts.filter(p => p[1] !== null && isFinite(p[1]));
+  const L = 64, R = 12, T = 10, B = 26;
+  g.font = "12px " + getComputedStyle(document.body).fontFamily; g.fillStyle = "#5B6B67"; g.strokeStyle = "#B9C3BF";
+  if (!fin.length) { g.fillText("No numeric values in this range", L, H / 2); return; }
+  let mn = Infinity, mx = -Infinity; for (const p of fin) { if (p[1] < mn) mn = p[1]; if (p[1] > mx) mx = p[1]; }
+  if (mn === mx) { mn -= 1; mx += 1; }
+  const pad = (mx - mn) * .08; mn -= pad; mx += pad;
+  const X = t => L + (t - from) / Math.max(1, to - from) * (W - L - R), Y = v => T + (mx - v) / (mx - mn) * (H - T - B);
+  g.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) {
+    const v = mn + (mx - mn) * k / 4, y = Math.round(Y(v)) + .5;
+    g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
+    g.fillText(Number(v.toPrecision(5)).toString(), 4, y + 4);
+  }
+  for (let k = 0; k <= 4; k++) {
+    const t = from + (to - from) * k / 4;
+    const s = new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+    g.fillText(s, Math.min(W - R - 50, Math.max(L, X(t) - 24)), H - 6);
+  }
+  g.strokeStyle = "#17302B"; g.lineWidth = 1.5; g.beginPath();
+  let prev = null;
+  for (const p of fin) {
+    const x = X(p[0]), y = Y(p[1]);
+    if (prev === null || p[0] - prev > 5) g.moveTo(x, y); else g.lineTo(x, y);  // gaps over 5 s break the line
+    prev = p[0];
+  }
+  g.stroke();
+}
+
+/* ---------- proofs ---------- */
+async function renderProofs() {
+  view.innerHTML = `<h2>What is proved</h2>
+  <p class="note">Ledger is written in Lean 4. These theorems are about the code this server runs, and Lean checked
+  each proof when the binary was built. The list and the axioms each proof relies on are taken from the Lean
+  environment at build time, so it cannot drift from the code.</p>
+  <div class="panel" style="padding:.25rem .5rem"><table><thead><tr><th>Theorem</th><th>What it guarantees</th><th>Relies on</th></tr></thead><tbody id="pb"></tbody></table></div>
+  <p class="note" style="margin-top:1rem">Trusted, not proved: the Lean compiler and runtime, the C io_uring loop (about 500 lines),
+  OpenSSL AES-GCM and the SSE4.2 CRC32C instruction (each checked against a Lean reference by <code>ledger --selftest</code>),
+  and the Linux kernel. <code>bv_decide</code> proofs also trust Lean's compiled checker for SAT certificates.</p>`;
+  const what = {
+    unzigzag_zigzag: "The compressor's signed-to-unsigned mapping loses nothing.",
+    add_sub_wrap: "Storing a value as a difference from the previous one and adding it back gives the value.",
+    decodeVal_scaleOk: "A sensor value is stored as a short decimal only if it decodes to the exact same float32 bits.",
+    pow10Tab_get: "The lookup table used on the fast path equals the specification's powers of ten.",
+    toUInt32_pack: "Packing the scale check's result into one word keeps the value intact.",
+    scaleOkPacked_sound: "The fast scale check never accepts a value that would come back different.",
+    findScale_go_sound: "Searching for a scale only returns scales that reproduce the value exactly.",
+    findScale_sound: "The same, including the guess carried over from the previous reading.",
+    gcmOpenPkt_some: "A packet is decrypted only if the AES-GCM specification, written in Lean, opens it.",
+    checkPacket_accepted: "An accepted reading is 301 bytes, from a registered logger on an active token, authenticated with that logger's key, and newer than its last reading.",
+    revoked_never_accepted: "A logger whose token is revoked never gets a reading accepted.",
+    ownedDev_owner: "A user can only open loggers registered with their own tokens."};
+  const r = await fetch("/proofs.txt"); const t = await r.text();
+  const rows = t.split("\n").filter(l => l.startsWith("'")).map(l => {
+    const m = l.match(/^'([^']+)' \[(.*)\]/); if (!m) return null;
+    const ax = m[2].split(",").map(s => s.trim()).filter(Boolean)
+      .map(a => a.includes("bv_decide") ? "bv_decide checker" : a);
+    const nm = m[1].replace("Ledger.Proofs.", "");
+    return `<tr><td><code>${esc(nm)}</code></td><td>${esc(what[nm] || "")}</td><td>${esc(ax.join(", "))}</td></tr>`;
+  }).filter(Boolean);
+  $("#pb").innerHTML = rows.join("") || `<tr><td colspan="3">The proof list was not built into this binary.</td></tr>`;
+}
+
+/* ---------- router ---------- */
+function route() {
+  clearInterval(timer); timer = null; $("#tip").style.display = "none";
+  const h = location.hash || "#/fleet";
+  if (!token && h !== "#/proofs") return renderAuth();
+  $("#top").hidden = !token;
+  document.querySelectorAll("header nav a").forEach(a => {
+    if (h.startsWith(a.getAttribute("href")) || (h.startsWith("#/device") && a.getAttribute("href") === "#/fleet")) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  const fail = x => { view.innerHTML = `<p class="err">${esc(x.message)}</p>`; };
+  if (h.startsWith("#/tokens")) renderTokens().catch(fail);
+  else if (h.startsWith("#/device/")) renderDevice(h.slice(9).replace(/[^0-9a-fA-F]/g, "").slice(0, 16)).catch(fail);
+  else if (h.startsWith("#/proofs")) renderProofs().catch(fail);
+  else renderFleet().catch(fail);
+}
+window.addEventListener("hashchange", route);
+window.addEventListener("resize", () => { if ((location.hash || "#/fleet") === "#/fleet" && token) route(); });
+route();
+</script>
+</body>
+</html>

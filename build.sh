@@ -7,6 +7,10 @@ export PATH="$HOME/.elan/bin:/opt/lean/bin:$PATH"
 MODE="${1:-exe}"
 if [ "$MODE" = proofs ]; then lake build Spec Proofs; exit 0; fi
 # Executable modules (keep in sync with imports of Main.lean)
+# lake does not track include_str inputs: stamp the asset hash into Ledger/Web.lean
+touch web/proofs.txt
+H="-- assets: $(cat web/* | sha256sum | cut -c1-16)"
+grep -qx -- "$H" Ledger/Web.lean || { grep -v '^-- assets: ' Ledger/Web.lean > Ledger/Web.lean.tmp; echo "$H" >> Ledger/Web.lean.tmp; mv Ledger/Web.lean.tmp Ledger/Web.lean; }
 MODS="$(ls Ledger/*.lean | sed 's|/|.|; s|\.lean$||') Main"
 lake build $(for m in $MODS; do printf '%s:c ' "$m"; done) >/dev/null
 PREFIX="$(lean --print-prefix)"

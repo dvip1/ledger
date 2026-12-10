@@ -10,7 +10,7 @@ THMS=$(grep -hoE "^theorem [A-Za-z0-9_.']+" Proofs/*.lean | awk '{print $2}')
 F=build/axioms.lean; mkdir -p build
 { echo "import Proofs"; echo "open Ledger.Proofs"; for t in $THMS; do echo "#print axioms $t"; done; } > $F
 OUT=$(LEAN_PATH=.lake/build/lib/lean lean $F 2>&1 | tr '\n' ' ' | sed "s/'Ledger/\n'Ledger/g" | sed '/^ *$/d')
-echo "$OUT" | sed -E "s/depends on axioms: //; s/ +/ /g"
+echo "$OUT" | sed -E "s/depends on axioms: //; s/ +/ /g" | tee web/proofs.txt
 N=$(echo "$THMS" | wc -l)
 if echo "$OUT" | grep -q sorryAx; then echo "FAIL: a theorem uses sorry"; exit 1; fi
 BAD=$(echo "$OUT" | grep -oE "\[[^]]*\]" | tr -d '[],' | tr ' ' '\n' | sed '/^$/d' | sort -u | grep -vE "^(propext|Classical.choice|Quot.sound|.*_native\.bv_decide\..*)$" || true)
