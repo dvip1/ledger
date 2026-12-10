@@ -111,17 +111,22 @@ def minOpenFrom (w : World) (m : UInt32) (d : Nat) : (fuel : Nat) → UInt32
 /-- Lowest journal segment that still holds an open (unsealed) record; `w.jseg` if none. -/
 def minOpenSeg (w : World) : UInt32 := minOpenFrom w w.jseg 0 w.nDevs
 
+/-- When quiet, start a new journal segment so the old one can be retired. -/
+def bumpSeg (w : World) (quiet : Bool) : World :=
+  if quiet && w.jsize > 0 then { w with jseg := w.jseg + 1, jsize := 0 } else w
+
+/-- Raise the retirement bound to the lowest segment that still holds an open record. -/
+def raiseLow (w : World) : World :=
+  let low := minOpenSeg w
+  if low > w.lowSeg then { w with lowSeg := low } else w
+
 /-- Once a second: age seals, the quiet seal-all, segment rotation and retirement. -/
 def scan (w : World) (o : Out) (now ms : UInt64) : World × Out :=
   if ms < w.nextScanMs then (w, o) else
   let w := { w with nextScanMs := ms + 1000 }
   let quiet := ms - w.lastDataMs ≥ quietMs
-  let (w, o) := sealWhere w o now quiet 0 w.nDevs
-  -- when quiet, start a new segment so the old one can be retired
-  let w := if quiet && w.jsize > 0 then { w with jseg := w.jseg + 1, jsize := 0 } else w
-  let low := minOpenSeg w
-  let w := if low > w.lowSeg then { w with lowSeg := low } else w
-  (w, o)
+  let r := sealWhere w o now quiet 0 w.nDevs
+  (raiseLow (bumpSeg r.1 quiet), r.2)
 
 /-! Queries -/
 

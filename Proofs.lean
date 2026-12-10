@@ -10,3 +10,7 @@ import Proofs.Journal
 import Proofs.Retire
 import Proofs.Page
 import Proofs.Recovery
+import Proofs.RetireInv
+import Proofs.Storage
+import Proofs.Access
+import Proofs.Json

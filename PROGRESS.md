@@ -30,6 +30,8 @@ taskset 0,1; judge on cores 4-15).
 - seed 3, 50 devices, 100 iterations (SQPOLL ring): PASS. 299,010 acked readings all present and bit-exact;
   max restart 22 ms; garbage and cut tails included.
 - seed 4, 30 devices, 20 iterations, quiet 0.3 (after the `minOpenSeg` rewrite): PASS, 63,921 readings.
+- seed 5, 50 devices, 60 iterations, quiet 0.3 (after `scan` was split into `bumpSeg`/`raiseLow`): PASS,
+  184,488 acked readings all present and bit-exact; max restart 22 ms.
 
 ## Measured numbers (dev machine: 16 threads, Fedora, kernel 7.x; NOT the Lightsail box)
 - M1 (health + 204 for data, dummy register): judge `-tokens` load, server pinned to 2 cores at
@@ -74,7 +76,7 @@ taskset 0,1; judge on cores 4-15).
 | C1 zigzag roundtrip | `unzigzag_zigzag` | PROVED (uses `bv_decide` native axiom) |
 | C2 wrapping delta | `add_sub_wrap` | PROVED |
 | C3 scale check sound | `decodeVal_scaleOk`, `scaleOkPacked_sound`, `findScale_sound`, `pow10Tab_get` | PROVED |
-| C4 exact JSON (`pushScaled` parses back) | — | NOT PROVED (Spec.Json.parseDecimal written) |
+| C4 exact JSON | `parseDecimal_pushScaled` (Proofs/Json.lean) | PROVED: the bytes `pushScaled .empty k e` renders parse with `Spec.Json.parseDecimal` to exactly `(k, e)` (stated for an empty output prefix) |
 | C5 bit I/O refinement | `readBits_wr` (Proofs/Bits.lean) | PROVED: reading n ≤ 57 bits back from a finished writer returns the value written |
 | C6 record roundtrip | `record_rt`, `encOutRecord_meaning`, `record_roundtrip` (Proofs/RecordMain.lean, Meaning.lean) | PROVED: a record embedded anywhere decodes to the end position, the encoder's next state, the timestamp, and 64 pairs each rendering to exactly the float32 bits sent (regular and reset records) |
 | C7 stream roundtrip | `stream_roundtrip` (Proofs/Stream.lean) | PROVED: a device's concatenated records, at any offset in any bytes, decode in order to the encoded readings exactly. Models `decodePage`'s loop; the theorem is about `decodeStream`, not `decodePage` itself |
@@ -89,7 +91,11 @@ taskset 0,1; judge on cores 4-15).
 | J1 torn tails | `torn_tail_safe`, `parse_frames` (Proofs/Journal.lean) | PROVED: frames written by `pushFrame`, followed by any bytes at all, are all returned by `parseFrames`, in order and at the right offsets, and the valid prefix covers them. `crc32cRef` is the Lean reference; the C/SSE4.2 leaf is trusted (selftest differential) |
 | J2 step: retirement bound ≤ every open page's journal segment | `minOpenSeg_le` (Proofs/Retire.lean) | PROVED (one `scan` step; the invariant across batches is not proved) |
 | Q1 page level: `decodePage` on a record stream (all ts in range, limit not reached) appends exactly the rendering of the decoded stream | `decodePage_stream` (Proofs/Page.lean) | PROVED (about the real `decodePage`; page selection / keyframe walk in `readingsBody` not covered) |
-| J2 full, W3 recovery, W4 every acked reading is returned, Q1 full | — | NOT PROVED (K5: crash fuzzer + judge -crash-test instead) |
+| J2 invariant: `lowSeg ≤ jseg` and every open page's journal segment ≥ `lowSeg`, preserved by `sealPage`, `appendReading`, `scan`, catalog events; holds initially | `J2Inv`, `sealPage_J2`, `appendReading_J2`, `scan_J2`, `applyEvent_J2`, `J2Inv_init` (Proofs/RetireInv.lean) | PROVED (scan assumes the segment counter does not wrap at 2^32). C deletes only segments below `lowSeg` (trusted C shell) |
+| W4 crash-free, storage side: for a batch of accepted readings, `pages.dat` output = sealed pages in order, and per device sealed pages ++ open page = open page before ++ the batch's records for it, in order | `storage_run`, `appendReading_step`, `sealPage_store` (Proofs/Storage.lean) | PROVED (data-only batches; age/quiet seals by `scan` are covered by `sealPage_store` per step but not folded into the run theorem) |
+| O2 device transfer: re-registration moves ownership to the new token's owner, keeps history (pages, open page, seq, lastTs), locks out others | `devReg_transfer` (Proofs/Access.lean) | PROVED |
+| A1 access tokens: accepted ⇒ 20-byte payload whose HMAC under the server secret matched (constant-time compare returned true), unexpired, user field = u | `verifyAccess_sound` (Proofs/Access.lean) | PROVED (`ctEq` returning true is not further proved to mean byte equality) |
+| W4 end to end (query of every acked reading across crashes), Q1 full, R2 | — | NOT PROVED (K5: crash fuzzer + judge -crash-test). Missing link: `encodeRecord` on the shared `enc` array at base `stride*d` equals running it on the device's own slice, so that a device's records form `encodeStream` runs between keyframes |
 | H1, H2 HTTP framing | — | NOT PROVED |
 
 ## Known bugs
@@ -104,10 +110,10 @@ none recorded.
   /readings and /latest against the ack log) and the judge's `-crash-test`.
 
 ## Next step
-1. W3 remainder: the pages.idx step (`applyIdx`) and the sealed-count skip in `replayRecord`.
-2. J2 across batches: invariant "every open page's jseg ≥ lowSeg" preserved by `appendReading`
-   (new records go to `w.jseg ≥ lowSeg`), `sealPage` and `scan`.
-3. W4 crash-free (K5 fallback): sealed pages ++ open page of a device = `encodeStream` of its accepted
-   readings split at keyframes; then `decodePage_stream` + `stream_roundtrip` close the query side.
-4. C4: `pushScaled` output parses back with `Spec.Json.parseDecimal`.
-5. Run setup.sh on the target box and repeat the capacity runs there (dev-box numbers only so far).
+1. W4 query link: prove `encodeRecord` touches only `enc[stride*d, stride*(d+1))` (locality), so a
+   device's records between keyframes are `encodeStream` from a reset state; then `storage_run` +
+   `decodePage_stream` + `stream_roundtrip` give "every accepted reading of a batch is returned
+   exactly" in the crash-free case. Then fold `scan`'s seals into `storage_run`.
+2. W3 remainder: the pages.idx step (`applyIdx`) and the sealed-count skip in `replayRecord`.
+3. R2 (lastTs = last acked or in-flight timestamp) as an invariant over batches + recovery.
+4. Run setup.sh on the target box and repeat the capacity runs there (dev-box numbers only so far).

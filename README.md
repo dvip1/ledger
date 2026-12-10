@@ -70,7 +70,13 @@ dashboard's Proofs page is generated from the same output.
 | Frames written to the journal are all recovered, in order, whatever torn or garbage bytes follow | `torn_tail_safe` | proved (C CRC leaf trusted) |
 | Retirement bound is at or below every open page's journal segment | `minOpenSeg_le` | proved (one step, not the invariant across batches) |
 | `/readings` returns exactly the acknowledged readings in range | — | not proved; checked by the judge's audit |
-| Crash safety of pages and retirement end to end | — | not proved; own crash fuzzer (kill -9 at random points, torn tails, 100+ restarts) and judge `-crash-test` (80k devices) pass |
+| Replaying the journal after a crash restores every device's sequence number and newest timestamp | `replay_segment`, `recovered_lastTs_seq` | proved (journal part; the sealed-page index step is not covered) |
+| Retirement never deletes a journal segment that holds an unsealed record | `J2Inv`, `appendReading_J2`, `scan_J2`, `sealPage_J2`, `applyEvent_J2` | proved (invariant) |
+| Within a batch no record is lost, duplicated or reordered between open and sealed pages | `storage_run` | proved (crash-free, data batches) |
+| Rendered decimals parse back to exactly the mantissa and scale | `parseDecimal_pushScaled` | proved |
+| Re-registration moves the device and its history to the new owner and locks out the old one | `devReg_transfer` | proved |
+| Access tokens verify only with the server's HMAC, unexpired, for the user they name | `verifyAccess_sound` | proved |
+| Crash safety end to end (every acked reading returned after any crash) | — | not proved; own crash fuzzer (kill -9 at random points, torn tails, 100+ restarts) and judge `-crash-test` (80k devices) pass |
 | HTTP framing matches the spec subset in `Spec/Http.lean` | — | not proved |
 
 Trusted, not proved: the Lean compiler and runtime, the C loop, OpenSSL AES-GCM and the CRC32C
