@@ -12,7 +12,7 @@ R=1: ts raw 64 bits; then 64 × exception
 R=0: ts: 0 → Δts = 1 | 1 v:4 → Δts = v+2 (v<15) | 1 1111 raw:64
      bit A: 1 = all columns regular; else mask:64 (bit c = column c is an exception)
      64 × (Rice_k(zigzag(k - prevK)) | exception)
-exception := e:4 (0..9) k:32 | 1111 raw:32
+exception := e:4 (0..9) L:6 zigzag(k):L | 1111 raw:32       (L = bit length of zigzag(k))
 Rice_k(z) := q ones, 0, z mod 2^k (q = z >> k < 20) | 20 ones, z:32
 ```
 Encoder and decoder share the state update (`adapt`, `kparam`), so after decoding a record the
@@ -114,10 +114,17 @@ def emptyState : ByteArray := ByteArray.mk (Array.replicate stride 0)
   | some (e, k) => (e.toUInt8, k.toUInt32)
   | none => (eRaw, u)
 
+/-- Bit length (0..32). -/
+@[inline] def bitlen (z : UInt32) : UInt64 := if z == 0 then 0 else (z.log2 + 1).toUInt64
+
 /-- Write an exception and update the column state. -/
 @[inline] def writeExc (w : W) (st : ByteArray) (o : Nat) (u : UInt32) : W × ByteArray :=
   let (e, v) := exception u
-  let w := wr (wr w e.toUInt64 4) v.toUInt64 32
+  let w := if e ≤ 9 then
+      let z := zigzag v
+      let l := bitlen z
+      wr (wr (wr w e.toUInt64 4) l 6) z.toUInt64 l
+    else wr (wr w e.toUInt64 4) v.toUInt64 32
   let st := set32 (st.set! (o + 8) e) o v   -- for e = 15 the slot holds the raw bits
   (w, st)
 
@@ -203,9 +210,12 @@ def decSize : Nat := 8 + 5 * nCols
 @[inline] def readExc (b : ByteArray) (pos : Nat) (st : ByteArray) (o : Nat) (out : ByteArray) :
     Nat × ByteArray × ByteArray :=
   let e := (readBits b pos 4).toUInt8
-  let v := (readBits b (pos + 4) 32).toUInt32
+  let (v, pos) := if e ≤ 9 then
+      let l := (readBits b (pos + 4) 6).toNat
+      (unzigzag (readBits b (pos + 10) l).toUInt32, pos + 10 + l)
+    else ((readBits b (pos + 4) 32).toUInt32, pos + 36)
   let st := set32 (st.set! (o + 8) e) o v
-  (pos + 36, st, push32 (out.push e) v)
+  (pos, st, push32 (out.push e) v)
 
 def decResetCols (b : ByteArray) (base : Nat) (c pos : Nat) (st out : ByteArray) :
     (fuel : Nat) → Nat × ByteArray × ByteArray

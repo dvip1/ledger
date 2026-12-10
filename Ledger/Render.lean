@@ -45,15 +45,14 @@ def pow10Tab : FloatArray :=
 
 /-- Smallest scale in [0, 10) that works, trying the sticky guess `e0` first. -/
 def findScale (u : UInt32) (e0 : Nat) : Option (Nat × Int32) :=
-  match scaleOk u e0 with
-  | some k => some (e0, k)
-  | none => go 0 10
+  let r := scaleOkPacked u e0.toUInt8
+  if r >>> 32 == 1 then some (e0, r.toUInt32.toInt32) else go 0 10
 where
   go (e : Nat) : Nat → Option (Nat × Int32)
     | 0 => none
-    | fuel+1 => match scaleOk u e with
-      | some k => some (e, k)
-      | none => go (e+1) fuel
+    | fuel+1 =>
+      let r := scaleOkPacked u e.toUInt8
+      if r >>> 32 == 1 then some (e, r.toUInt32.toInt32) else go (e+1) fuel
 
 /-- Append `k · 10^-e` in plain decimal: 2345,2 ↦ "23.45"; -5,3 ↦ "-0.005"; 7,0 ↦ "7". -/
 def pushScaled (o : ByteArray) (k : Int) (e : Nat) : ByteArray :=
