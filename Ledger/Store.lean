@@ -100,15 +100,16 @@ def sealWhere (w : World) (o : Out) (now : UInt64) (all : Bool) (d : Nat) : (fue
       else sealWhere w o now all (d+1) fuel
     else (w, o)
 
-/-- Lowest journal segment that still holds an open (unsealed) record; `w.jseg` if none. -/
-def minOpenSeg (w : World) : UInt32 := Id.run do
-  let mut m := w.jseg
-  for d in [0:w.nDevs] do
+/-- Minimum of `m` and the journal segment of every open page among devices `d, d+1, ...`. -/
+def minOpenFrom (w : World) (m : UInt32) (d : Nat) : (fuel : Nat) → UInt32
+  | 0 => m
+  | fuel+1 =>
     let mo := omStride * d
-    if rd32 w.omet (mo + 4) != 0 then
-      let s := rd32 w.omet (mo + 8)
-      if s < m then m := s
-  return m
+    let m := if rd32 w.omet (mo + 4) != 0 && rd32 w.omet (mo + 8) < m then rd32 w.omet (mo + 8) else m
+    minOpenFrom w m (d+1) fuel
+
+/-- Lowest journal segment that still holds an open (unsealed) record; `w.jseg` if none. -/
+def minOpenSeg (w : World) : UInt32 := minOpenFrom w w.jseg 0 w.nDevs
 
 /-- Once a second: age seals, the quiet seal-all, segment rotation and retirement. -/
 def scan (w : World) (o : Out) (now ms : UInt64) : World × Out :=

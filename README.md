@@ -63,9 +63,14 @@ dashboard's Proofs page is generated from the same output.
 | An accepted reading is 301 bytes, version 1, from a registered device on an unrevoked token, opens under the Lean AES-GCM spec with that device's key, and is newer than its last reading | `checkPacket_accepted` | proved |
 | A revoked token's devices never get a reading accepted | `revoked_never_accepted` | proved |
 | A user only reaches devices registered with their own tokens | `ownedDev_owner` | proved |
-| A whole record decodes back bit-exactly | — | not proved; tested on 4 data kinds by `--selftest` |
+| Bit writer and reader agree: n ≤ 57 bits written come back unchanged | `readBits_wr` | proved |
+| A whole record decodes back bit-exactly: timestamp, next codec state, and 64 values that render to exactly the float32 bits the device sent | `record_rt`, `record_roundtrip` | proved |
+| A device's stream of records, anywhere in a byte array, decodes in order to its readings | `stream_roundtrip` | proved (models the page loop) |
+| After an accept the device's newest timestamp is the packet's and strictly larger; replays are rejected | `accept_advances`, `replay_rejected` | proved (in-process; not across restarts) |
+| Frames written to the journal are all recovered, in order, whatever torn or garbage bytes follow | `torn_tail_safe` | proved (C CRC leaf trusted) |
+| Retirement bound is at or below every open page's journal segment | `minOpenSeg_le` | proved (one step, not the invariant across batches) |
 | `/readings` returns exactly the acknowledged readings in range | — | not proved; checked by the judge's audit |
-| Crash safety of journal, pages and retirement | — | not proved; judge `-crash-test` passes up to 40k devices |
+| Crash safety of pages and retirement end to end | — | not proved; own crash fuzzer (kill -9 at random points, torn tails, 100+ restarts) and judge `-crash-test` (80k devices) pass |
 | HTTP framing matches the spec subset in `Spec/Http.lean` | — | not proved |
 
 Trusted, not proved: the Lean compiler and runtime, the C loop, OpenSSL AES-GCM and the CRC32C
@@ -80,7 +85,9 @@ Measured on a 16-thread development machine with the server limited to 2 cores (
 |---|---|
 | Conformance | 21/21 |
 | 30,000 devices, 60 s | PASS, 13.5 µs server CPU per reading, 41% of one core, ingest p99 11 ms |
-| 60,000 devices, 60 s | PASS, 9.9 µs per reading, 59% of one core, ingest p99 219 ms |
+| 60,000 devices, 60 s | PASS, 9.9 µs per reading, 59% of one core, ingest p99 43-219 ms (judge-side; server-side p99 0.6 ms) |
+| 80,000 devices, 1 min, crash test (SQPOLL ring) | PASS, ingest p99 52 ms, query p99 46 ms, back up in 5.4 s |
+| 100,000 devices, 1 min, crash test | FAIL (both cores at quota) |
 | 40,000 devices, 1 min, crash test | PASS, back up in 2.0 s, 69 B stored per reading |
 | 10,000 devices, 2 min, crash test | PASS, back up in 0.9 s, 64 B stored per reading, query p99 1.8 ms |
 

@@ -7,3 +7,5 @@ import Proofs.Meaning
 import Proofs.Stream
 import Proofs.Replay
 import Proofs.Journal
+import Proofs.Retire
+import Proofs.Page

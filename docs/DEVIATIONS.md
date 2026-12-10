@@ -33,3 +33,11 @@ Each entry: what the design said, what Ledger does, and why.
    needed, and R2 needs no undo case.
 8. **`/latest` renders from the codec state** (each column keeps its last (scale, k) or raw bits),
    and decodes the last record only when the state is invalid after a restart.
+9. **SQPOLL ring by default.** The design has one C thread doing all socket work. Measured on the
+   dev box: in that mode (DEFER_TASKRUN ring) the thread saturates at ~75k requests/s
+   (~6 µs Lean + ~7 µs kernel loopback TCP per request), so the judge fails at 80k devices
+   (p50 1.05 s). With `IORING_SETUP_SQPOLL` a kernel thread of the same process (same cgroup, so it
+   counts against the 2-core quota) does submission and the socket work: 80k devices pass with
+   ingest p99 52 ms. The cost is CPU: at 60k it uses 136% of one core instead of 60% (the SQ thread
+   polls while busy and sleeps after 50 ms idle). `LEDGER_SQPOLL=0` restores the plain ring; if the
+   kernel refuses SQPOLL the server falls back by itself.
