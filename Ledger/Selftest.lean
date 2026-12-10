@@ -1,6 +1,7 @@
 import Ledger.Leaves
 import Ledger.Sha256
 import Ledger.Render
+import Ledger.Codec
 /-! `ledger --selftest`: every kind A leaf against its Lean definition, plus known-answer tests.
 The build fails if this fails. -/
 namespace Ledger.Selftest
@@ -21,6 +22,74 @@ def bytes (s : UInt64) (n : Nat) : ByteArray × UInt64 := Id.run do
 
 def check (name : String) (ok : Bool) : IO Bool := do
   if !ok then IO.eprintln s!"selftest FAIL: {name}"
+  return ok
+
+/-- Codec roundtrip on a generated stream. `kind` 0: 2-decimal random walk, 1: random float bits,
+    2: specials and timestamp jumps, 3: 1-decimal walk with occasional rescales.
+    Returns (ok, record bytes, readings, encode ns, decode ns). -/
+def codecRun (kind : Nat) (n : Nat) (seed : UInt64) : IO (Bool × Nat × Nat × Nat × Nat) := do
+  let mut s := seed
+  let mut vals : Array Float := Array.replicate 64 50.0
+  let mut st := Codec.emptyState
+  let mut stream := ByteArray.empty
+  let mut plains := ByteArray.empty
+  let mut ts : Int64 := 1794728950
+  let mut prev : Int64 := 0
+  let mut encNs := 0
+  for i in [0:n] do
+    s := next s
+    let step : Int64 := if kind == 2 && i % 7 == 3 then (s % 100000).toInt64 + 1 else if kind == 2 && i % 11 == 5 then 3 else 1
+    ts := ts + step
+    let mut pt := push64 (ByteArray.emptyWithCapacity 264) ts.toUInt64
+    for c in [0:64] do
+      s := next s
+      let r := (s >>> 11).toFloat / 9007199254740992.0
+      let u : UInt32 :=
+        if kind == 1 then (s >>> 20).toUInt32
+        else if kind == 2 && (i + c) % 13 == 0 then
+          #[0x7fc00000, 0x80000000, 0x7f800000, 0xff800000, 1, 0x80000001, 0x00800000, 0x7f7fffff][(i + c) % 8]!
+        else
+          let v := vals[c]! + r - 0.5
+          let scale := if kind == 3 then (if i % 50 == 0 then 1000.0 else 10.0) else 100.0
+          (Float.toFloat32 ((v * scale).round / scale)).toBits
+      if kind != 1 then vals := vals.set! c (vals[c]! + r - 0.5)
+      pt := push32 pt u
+    plains := plains ++ pt
+    let t0 ← IO.monoNanosNow
+    let (rec, st') := Codec.encodeRecord st 0 pt 0 prev
+    let t1 ← IO.monoNanosNow
+    encNs := encNs + (t1 - t0)
+    st := st'; prev := ts
+    stream := stream ++ rec
+  -- decode the whole stream
+  let t0 ← IO.monoNanosNow
+  let mut dst := Codec.emptyState
+  let mut pos := 0
+  let mut dprev : Int64 := 0
+  let mut out := ByteArray.empty
+  let mut ok := true
+  for _ in [0:n] do
+    match Codec.decodeRecord stream pos dst 0 dprev out with
+    | some (p, d', o', t) => pos := p; dst := d'; out := o'; dprev := t
+    | none => ok := false
+  let t1 ← IO.monoNanosNow
+  if pos != 8 * stream.size then ok := false
+  -- compare bits
+  for i in [0:n] do
+    if rd64 out (Codec.decSize * i) != rd64 plains (264 * i) then ok := false
+    for c in [0:64] do
+      let e := out.get! (Codec.decSize * i + 8 + 5*c)
+      let v := rd32 out (Codec.decSize * i + 9 + 5*c)
+      if Codec.colBits e v != rd32 plains (264 * i + 8 + 4*c) then ok := false
+  if dst != st then ok := false   -- decoder ends in the encoder's state
+  return (ok, stream.size, n, encNs, t1 - t0)
+
+def codecAll : IO Bool := do
+  let mut ok := true
+  for kind in [0, 1, 2, 3] do
+    let (good, bytes, n, enc, dec) ← codecRun kind 3000 (0x1234 + kind.toUInt64)
+    IO.println s!"codec kind {kind}: {if good then "ok" else "FAIL"}  {(bytes.toFloat / n.toFloat)} B/reading, encode {enc / n} ns, decode {dec / n} ns"
+    ok := ok && good
   return ok
 
 def run : IO UInt32 := do
@@ -69,6 +138,7 @@ def run : IO UInt32 := do
     match Render.findScale u 2 with
     | some (e, k) => if Render.decodeVal e k != u then ok := ok && (← check s!"scale {u}" false)
     | none => pure ()
+  ok := ok && (← codecAll)
   if ok then IO.println s!"selftest ok ({n} gcm packets, 2000 crc, 20000 render)"
   return if ok then 0 else 1
 

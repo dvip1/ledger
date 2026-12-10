@@ -339,18 +339,20 @@ static void call_lean(void) {
   lean_object *pg = lean_ctor_get(out, BO_PAGES), *pi = lean_ctor_get(out, BO_PIDX);
   lean_object *ctl = lean_ctor_get(out, BO_CTL);
 
-  /* 1. durability: every file byte of this batch is written before any send */
+  /* 1. durability: every file byte of this batch is written before any send.
+   *    Order: catalog, journal, then pages.dat before pages.idx (an index entry must never point at
+   *    a page that is not complete), then segment retirement. */
+  if (ba_len(cat)) write_all(fd_catalog, ba(cat), ba_len(cat));
+  uint32_t retire = low_seg;
+  if (ba_len(ctl) >= 8) {
+    uint32_t seg = rd32(ba(ctl));
+    retire = rd32(ba(ctl) + 4);
+    if (seg != cur_seg) open_segment(seg);
+  }
+  if (ba_len(jr)) write_all(fd_journal, ba(jr), ba_len(jr));
   if (ba_len(pg)) write_all(fd_pages, ba(pg), ba_len(pg));
   if (ba_len(pi)) write_all(fd_pidx, ba(pi), ba_len(pi));
-  if (ba_len(cat)) write_all(fd_catalog, ba(cat), ba_len(cat));
-  if (ba_len(ctl) >= 8) {
-    uint32_t seg = rd32(ba(ctl)), retire = rd32(ba(ctl) + 4);
-    if (seg != cur_seg) open_segment(seg);
-    if (ba_len(jr)) write_all(fd_journal, ba(jr), ba_len(jr));
-    retire_below(retire);
-  } else if (ba_len(jr)) {
-    write_all(fd_journal, ba(jr), ba_len(jr));
-  }
+  retire_below(retire);
 
   /* 2. responses */
   const uint8_t *rp = ba(resp), *rq = ba(roffs);

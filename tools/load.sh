@@ -17,12 +17,17 @@ cpu() { awk '{print $14+$15}' /proc/$PID/stat; }
 TCK=$(getconf CLK_TCK)
 ARGS=(-url http://localhost:$PORT -devices $N -duration $DUR)
 [ -n "${TOKENS:-}" ] && ARGS+=(-tokens "$TOKENS")
-c0=$(cpu); t0=$(date +%s.%N)
-taskset -c 4-15 $JUDGE "${ARGS[@]}" "$@" > $LOG/judge.log 2>&1 || true
-c1=$(cpu); t1=$(date +%s.%N)
+taskset -c 4-15 $JUDGE "${ARGS[@]}" "$@" > $LOG/judge.log 2>&1 &
+JP=$!
+until grep -q "^registered" $LOG/judge.log || ! kill -0 $JP 2>/dev/null; do sleep 0.2; done
+sleep 3   # let the devices' random start offsets pass
+c0=$(cpu); t0=$(date +%s.%N); r0=$(curl -s localhost:$PORT/api/v1/logger/health | grep -oE '"accepted":[0-9]+' | grep -oE '[0-9]+')
+sleep ${WINDOW:-15}
+c1=$(cpu); t1=$(date +%s.%N); r1=$(curl -s localhost:$PORT/api/v1/logger/health | grep -oE '"accepted":[0-9]+' | grep -oE '[0-9]+')
+wait $JP || true
 SENT=$(grep -oE 'ingest +[A-Z]+ +sent=[0-9]+' $LOG/judge.log | grep -oE '[0-9]+$' || echo 0)
 grep -E "PASS|FAIL|VERDICT|registered" $LOG/judge.log | tail -12
 python3 -c "
-c=($c1-$c0)/$TCK; w=$t1-$t0; s=$SENT
-print(f'server cpu {c:.2f}s over {w:.1f}s wall = {100*c/w:.0f}% ; requests(sent)={s} ; cpu/request = {1e6*c/max(s,1):.1f} us (incl. registration + setup)')"
+c=($c1-$c0)/$TCK; w=$t1-$t0; s=$r1-$r0
+print(f'steady state: server cpu {c:.2f}s over {w:.1f}s = {100*c/w:.0f}% of one core; {s} readings accepted; cpu/reading = {1e6*c/max(s,1):.1f} us')"
 echo "RSS: $(grep VmHWM /proc/$PID/status)"

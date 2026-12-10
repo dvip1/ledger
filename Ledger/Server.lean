@@ -4,6 +4,7 @@ import Ledger.Json
 import Ledger.Sha256
 import Ledger.Render
 import Ledger.World
+import Ledger.Store
 /-! Request handling. `batch` is called by the C loop once per iteration with every ready
 connection's buffered bytes; it returns the responses and the file bytes C must write before
 sending any of them. -/
@@ -18,12 +19,6 @@ structure BatchOut where
   pages   : ByteArray
   pidx    : ByteArray
   ctl     : ByteArray   -- jseg u32, retireBelow u32
-
-/-- Accumulated outputs of one batch. -/
-structure Out where
-  resp    : ByteArray
-  jrec    : ByteArray   -- journal records of this batch (framed at the end)
-  catalog : ByteArray
 
 /-! Responses -/
 
@@ -75,6 +70,7 @@ structure Ctx where
   b   : ByteArray
   r   : Http.Req
   now : UInt64
+  ms  : UInt64
 
 def Ctx.pathIs (c : Ctx) (s : String) : Bool :=
   c.r.pathEnd - c.r.pathStart == s.utf8ByteSize && sliceEq c.b c.r.pathStart s.toUTF8
@@ -212,27 +208,6 @@ def handleRegister (w : World) (c : Ctx) (o : Out) : IO (World × Out) := do
   return (w.applyEvent ev, { o with resp := pushJson o.resp 200 body,
                                     catalog := pushFrame o.catalog (encodeEventPayload ev) })
 
-/-- Readings are kept per device as 264-byte records: ts i64 ‖ 64 × f32 bits. -/
-def recSize : Nat := 264
-
-def pushReading (o : ByteArray) (h : ByteArray) (p : Nat) : ByteArray := Id.run do
-  let mut o := pushInt (pushStr o "{\"timestamp\":") (rd64 h p).toInt64.toInt
-  o := pushStr o ",\"sensors\":["
-  for s in [0:64] do
-    if s > 0 then o := o.push 44
-    o := Render.pushF32 o (rd32 h (p + 8 + 4*s))
-  return pushStr o "]}"
-
-/-- First record index with ts ≥ lo (records sorted by ts). -/
-def lowerBound (h : ByteArray) (n : Nat) (lo : Int) : Nat := Id.run do
-  let mut a := 0
-  let mut b := n
-  for _ in [0:64] do
-    if a < b then
-      let m := (a + b) / 2
-      if (rd64 h (recSize * m)).toInt64.toInt < lo then a := m + 1 else b := m
-  return a
-
 /-- The device named in `/api/v1/devices/{srno}/...`, if the caller owns it. -/
 def ownedDev (w : World) (u : Nat) (c : Ctx) : Option Nat := do
   let pre := "/api/v1/devices/".utf8ByteSize
@@ -244,30 +219,19 @@ def Ctx.suffixIs (c : Ctx) (s : String) : Bool :=
   let pre := "/api/v1/devices/".utf8ByteSize + 16
   c.r.pathEnd - c.r.pathStart == pre + s.utf8ByteSize && sliceEq c.b (c.r.pathStart + pre) s.toUTF8
 
-def handleLatest (w : World) (d : Nat) (o : Out) : Out :=
-  let h := w.hist[d]!
-  let n := h.size / recSize
-  if n == 0 then { o with resp := pushStatus o.resp 404 }
-  else { o with resp := pushJson o.resp 200 (pushReading .empty h (recSize * (n - 1))) }
+def handleLatest (w : World) (d : Nat) (o : Out) : IO Out := do
+  match ← latestBody w o.pages d with
+  | none => return { o with resp := pushStatus o.resp 404 }
+  | some body => return { o with resp := pushJson o.resp 200 body }
 
-def handleReadings (w : World) (d : Nat) (c : Ctx) (o : Out) : Out := Id.run do
+def handleReadings (w : World) (d : Nat) (c : Ctx) (o : Out) : IO Out := do
   let lo := (c.queryInt "from").getD (-(2^63 : Int))
   let hi := (c.queryInt "to").getD (2^63 - 1 : Int)
   let lim := match c.queryInt "limit" with
     | some l => if l < 0 then 0 else min l.toNat 1000
     | none => 1000
-  let h := w.hist[d]!
-  let n := h.size / recSize
-  let mut i := lowerBound h n lo
-  let mut body := "{\"readings\":[".toUTF8
-  let mut cnt := 0
-  for _ in [0:lim] do
-    if i < n && (rd64 h (recSize * i)).toInt64.toInt ≤ hi then
-      if cnt > 0 then body := body.push 44
-      body := pushReading body h (recSize * i)
-      cnt := cnt + 1
-      i := i + 1
-  return { o with resp := pushJson o.resp 200 (pushStr body "]}") }
+  let body ← readingsBody w o.pages d lo hi lim
+  return { o with resp := pushJson o.resp 200 body }
 
 /-- `GET /api/v1/devices`: the caller's devices (dashboard). -/
 def handleDeviceList (w : World) (u : Nat) (now : UInt64) (o : Out) : Out := Id.run do
@@ -290,33 +254,29 @@ def handleDeviceList (w : World) (u : Nat) (now : UInt64) (o : Out) : Out := Id.
 /-! The data path (pure). -/
 
 inductive Ingest
-  | accepted (d : Nat) (ts : Int64)
+  | accepted (d : Nat) (pt : ByteArray)
   | rejected (status : Nat)
 
-/-- Validate, authenticate, and accept one 301-byte packet at `b[off, off+len)`. -/
-def ingestOne (w : World) (b : ByteArray) (off len : Nat) (now : UInt64) : World × ByteArray × Ingest :=
-  if len != 301 || b.get! off != 1 then (w, .empty, .rejected 400) else
+/-- Validate and authenticate one packet at `b[off, off+len)`. Reads the world, changes nothing. -/
+def checkPacket (w : World) (b : ByteArray) (off len : Nat) (now : UInt64) : Ingest :=
+  if len != 301 || b.get! off != 1 then .rejected 400 else
   match w.devIdx[rd64 b (off+1)]? with
-  | none => (w, .empty, .rejected 404)
+  | none => .rejected 404
   | some d =>
-    if w.tokRevoked (w.devTok d) then (w, .empty, .rejected 403) else
+    if w.tokRevoked (w.devTok d) then .rejected 403 else
     let pt := gcmOpenPkt w.keys (16 * d).toUSize b off.toUSize
-    if pt.size != recSize then (w, .empty, .rejected 400) else
+    if pt.size != 264 then .rejected 400 else
     let ts := (rd64 pt 0).toInt64
-    if ts ≤ w.lastTs d then (w, .empty, .rejected 409)
-    else if ts.toInt > now.toNat + 86400 then (w, .empty, .rejected 400)
-    else
-      let w := w.setLastTs d ts
-      let w := { w with hist := w.hist.modify d (· ++ pt), accepted := w.accepted + 1 }
-      (w, pt, .accepted d ts)
+    if ts ≤ w.lastTs d then .rejected 409
+    else if ts.toInt > now.toNat + 86400 then .rejected 400
+    else .accepted d pt
 
-def handleData (w : World) (c : Ctx) (o : Out) : World × Out :=
-  match ingestOne w c.b c.r.bodyStart c.r.bodyLen c.now with
-  | (w, _, .rejected st) => (w, { o with resp := pushStatus o.resp st })
-  | (w, pt, .accepted d _) =>
-    -- journal record: kind 1 | dev u32 | 264 raw bytes
-    let jrec := pushSlice (push32 (o.jrec.push 1) d.toUInt32) pt 0 recSize
-    (w, { o with resp := o.resp ++ resp204, jrec })
+def handleData (w : World) (c : Ctx) (ms : UInt64) (o : Out) : World × Out :=
+  match checkPacket w c.b c.r.bodyStart c.r.bodyLen c.now with
+  | .rejected st => (w, { o with resp := pushStatus o.resp st })
+  | .accepted d pt =>
+    let (w, o) := appendReading w o d pt c.now ms
+    (w, { o with resp := o.resp ++ resp204 })
 
 def healthBody (w : World) : ByteArray :=
   pushStr (pushNat (pushStr (pushNat "{\"status\":\"ok\",\"devices\":".toUTF8 w.nDevs) ",\"accepted\":")
@@ -326,7 +286,7 @@ def healthBody (w : World) : ByteArray :=
 def handle (w : World) (c : Ctx) (o : Out) : IO (World × Out) := do
   let w := { w with requests := w.requests + 1 }
   let m := c.r.method
-  if m == .post && c.pathIs "/api/v1/logger/data" then return handleData w c o
+  if m == .post && c.pathIs "/api/v1/logger/data" then return handleData w c c.ms o
   if c.pathIs "/api/v1/logger/health" then return (w, { o with resp := pushJson o.resp 200 (healthBody w) })
   if m == .post && c.pathIs "/api/v1/logger/register" then return ← handleRegister w c o
   if m == .post && c.pathIs "/api/v1/auth/signup" then return ← handleSignup w c o
@@ -346,13 +306,13 @@ def handle (w : World) (c : Ctx) (o : Out) : IO (World × Out) := do
     match ownedDev w u c with
     | none => return (w, { o with resp := pushStatus o.resp 404 })
     | some d =>
-      if c.suffixIs "/latest" then return (w, handleLatest w d o)
-      if c.suffixIs "/readings" then return (w, handleReadings w d c o)
+      if c.suffixIs "/latest" then return (w, ← handleLatest w d o)
+      if c.suffixIs "/readings" then return (w, ← handleReadings w d c o)
       return (w, { o with resp := pushStatus o.resp 404 })
   return (w, { o with resp := pushStatus o.resp 405 })
 
 /-- Serve every complete request in `b[start, stop)`; returns bytes consumed and close flag. -/
-def serveConn (w : World) (b : ByteArray) (start stop : Nat) (now : UInt64) (o : Out) :
+def serveConn (w : World) (b : ByteArray) (start stop : Nat) (now ms : UInt64) (o : Out) :
     (fuel : Nat) → IO (World × Out × Nat × Bool)
   | 0 => pure (w, o, 0, false)
   | fuel+1 => do
@@ -360,35 +320,36 @@ def serveConn (w : World) (b : ByteArray) (start stop : Nat) (now : UInt64) (o :
     | .wait => pure (w, o, 0, false)
     | .reject st => pure (w, { o with resp := o.resp ++ respErrClose st }, stop - start, true)
     | .req r =>
-      let (w, o) ← handle w { b, r, now } o
+      let (w, o) ← handle w { b, r, now, ms } o
       if r.close then return (w, o, r.total, true)
-      let (w, o, n, cl) ← serveConn w b (start + r.total) stop now o fuel
+      let (w, o, n, cl) ← serveConn w b (start + r.total) stop now ms o fuel
       return (w, o, r.total + n, cl)
 
-def segBytes : Nat := 64 * 1024 * 1024
-
 @[export lg_batch]
-def batch (w : World) (inp : ByteArray) (offs : ByteArray) (now _ms : UInt64) : IO (World × BatchOut) := do
+def batch (w : World) (inp : ByteArray) (offs : ByteArray) (now ms : UInt64) : IO (World × BatchOut) := do
   let n := offs.size / 12
   let mut w := w
-  let mut o : Out := { resp := .emptyWithCapacity 4096, jrec := .empty, catalog := .empty }
+  let mut o : Out := { resp := .emptyWithCapacity 4096, jrec := .empty, catalog := .empty,
+                       pages := .empty, pidx := .empty }
   let mut roffs := ByteArray.emptyWithCapacity (n * 16)
   for i in [0:n] do
     let fd := rd32 offs (12*i)
     let st := (rd32 offs (12*i+4)).toNat
     let len := (rd32 offs (12*i+8)).toNat
     let before := o.resp.size
-    let (w', o', used, cl) ← serveConn w inp st (st + len) now o (len / 16 + 1)
+    let (w', o', used, cl) ← serveConn w inp st (st + len) now ms o (len / 16 + 1)
     w := w'; o := o'
     roffs := push32 (push32 (push32 (push32 roffs fd) used.toUInt32) (o.resp.size - before).toUInt32)
       (if cl then 1 else 0)
+  let (w', o') := scan w o now ms
+  w := w'; o := o'
   let journal := if o.jrec.size == 0 then ByteArray.empty else pushFrame .empty o.jrec
   -- rotate the journal segment when it is full
   if w.jsize + journal.size > segBytes && w.jsize > 0 then
     w := { w with jseg := w.jseg + 1, jsize := 0 }
-  w := { w with jsize := w.jsize + journal.size }
+  w := { w with jsize := w.jsize + journal.size, pagesSize := w.pagesSize + o.pages.size }
   let ctl := push32 (push32 .empty w.jseg) w.lowSeg
-  return (w, { resp := o.resp, roffs, journal, catalog := o.catalog, pages := .empty, pidx := .empty, ctl })
+  return (w, { resp := o.resp, roffs, journal, catalog := o.catalog, pages := o.pages, pidx := o.pidx, ctl })
 
 @[extern "lg_run"]
 opaque run (w : World) (dir : @& String) (port : UInt32) (seg lowSeg : UInt32) : IO Unit

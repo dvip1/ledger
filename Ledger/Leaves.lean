@@ -42,4 +42,12 @@ opaque randomBytes (n : USize) : IO ByteArray
 @[extern "lg_pages_pread"]
 opaque pagesPread (off len : UInt64) : IO ByteArray
 
+/-- truncate(2) (kind B shim). -/
+@[extern "lg_truncate"]
+opaque truncateFile (path : @& String) (len : UInt64) : IO Unit
+
+/-- Wall clock, Unix seconds (kind B shim). -/
+@[extern "lg_unix_now"]
+opaque unixNow : BaseIO UInt64
+
 end Ledger

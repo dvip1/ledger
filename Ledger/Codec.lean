@@ -1,0 +1,299 @@
+import Ledger.Bytes
+import Ledger.Render
+/-! DZR: decimal-scale, zigzag delta, adaptive Rice. A streaming per-device, per-column codec.
+
+Codec state (one device): `stride` bytes = 8-byte header (byte 0: valid flag) + 64 columns of
+12 bytes: prevK u32 | A u32 (Rice accumulator) | e u8 (scale 0..9, 15 = raw, 255 = none) | pad.
+
+Record (bit string, LSB-first, padded to a byte):
+```
+bit  R                      1 = reset record (keyframe): state is ignored and rebuilt
+R=1: ts raw 64 bits; then 64 × exception
+R=0: ts: 0 → Δts = 1 | 1 v:4 → Δts = v+2 (v<15) | 1 1111 raw:64
+     bit A: 1 = all columns regular; else mask:64 (bit c = column c is an exception)
+     64 × (Rice_k(zigzag(k - prevK)) | exception)
+exception := e:4 (0..9) k:32 | 1111 raw:32
+Rice_k(z) := q ones, 0, z mod 2^k (q = z >> k < 20) | 20 ones, z:32
+```
+Encoder and decoder share the state update (`adapt`, `kparam`), so after decoding a record the
+decoder is in exactly the encoder's state (the property theorem C6 states). -/
+namespace Ledger.Codec
+open Render
+
+def nCols : Nat := 64
+def stride : Nat := 8 + 12 * nCols
+def eNone : UInt8 := 255
+def eRaw : UInt8 := 15
+def initA : UInt32 := 512   -- kparam 512 = 4
+
+/-! Bit writer. The writer state is three values `(buf, acc, n)`: `buf` holds finished bytes,
+`acc` holds `n ≤ 64` pending bits (LSB-first). Helpers are `@[inline]` so the tuple never
+allocates inside the tail-recursive loops below. -/
+abbrev W := ByteArray × UInt64 × UInt64
+
+@[inline] def wmask (width : UInt64) : UInt64 := (1 <<< width) - 1
+
+/-- Append the low `width` (≤ 32) bits of `v`. -/
+@[inline] def wr (w : W) (v width : UInt64) : W :=
+  let (buf, acc, n) := w
+  if n + width > 64 then
+    let buf := push32 buf acc.toUInt32
+    let acc := acc >>> 32
+    let n := n - 32
+    (buf, acc ||| ((v &&& wmask width) <<< n), n + width)
+  else (buf, acc ||| ((v &&& wmask width) <<< n), n + width)
+
+@[inline] def wr64 (w : W) (v : UInt64) : W := wr (wr w (v &&& 0xffffffff) 32) (v >>> 32) 32
+
+/-- Flush pending bits, padding the last byte with zeros. -/
+def wfinish (w : W) : ByteArray := Id.run do
+  let (buf, acc, n) := w
+  let mut buf := buf
+  let mut acc := acc
+  for _ in [0:(n.toNat + 7) / 8] do
+    buf := buf.push acc.toUInt8
+    acc := acc >>> 8
+  return buf
+
+/-! Bit reader -/
+
+/-- 8 bytes little-endian at `i`, zero past the end. -/
+@[inline] def rd64z (b : ByteArray) (i : Nat) : UInt64 :=
+  if i + 8 ≤ b.size then rd64 b i else Id.run do
+    let mut v : UInt64 := 0
+    for j in [0:8] do
+      if i + j < b.size then v := v ||| ((b.get! (i + j)).toUInt64 <<< (8 * j).toUInt64)
+    return v
+
+/-- Read `width` (≤ 32) bits at bit position `pos`. -/
+@[inline] def readBits (b : ByteArray) (pos : Nat) (width : Nat) : UInt64 :=
+  (rd64z b (pos / 8) >>> (pos % 8).toUInt64) &&& ((1 <<< width.toUInt64) - 1)
+
+/-! Shared state update -/
+
+@[inline] def zigzag (x : UInt32) : UInt32 := (x <<< 1) ^^^ (x.toInt32 >>> 31).toUInt32
+@[inline] def unzigzag (z : UInt32) : UInt32 := (z >>> 1) ^^^ (0 - (z &&& 1))
+
+/-- Rice parameter from the accumulator: bit length of A/32. -/
+@[inline] def kparam (a : UInt32) : UInt64 :=
+  let x := a >>> 5
+  if x == 0 then 0 else (x.log2 + 1).toUInt64
+
+/-- Accumulator update: decay by 1/16, add min(z, 2^20). -/
+@[inline] def adapt (a z : UInt32) : UInt32 := a - (a >>> 4) + (if z < 0x100000 then z else 0x100000)
+
+@[inline] def colOff (base c : Nat) : Nat := base + 8 + 12 * c
+
+/-- Initial (reset) column state. -/
+def resetState (st : ByteArray) (base : Nat) : ByteArray := Id.run do
+  let mut st := st.set! base 1
+  for c in [0:nCols] do
+    let o := colOff base c
+    st := set32 (set32 st o 0) (o + 4) initA
+    st := st.set! (o + 8) eNone
+  return st
+
+/-- A fresh state region (invalid: the next record will be a reset). -/
+def emptyState : ByteArray := ByteArray.mk (Array.replicate stride 0)
+
+/-! Encoder -/
+
+@[inline] def riceWrite (w : W) (z : UInt32) (k : UInt64) : W :=
+  let q := (z.toUInt64 >>> k)
+  if q < 20 then wr (wr w ((1 <<< q) - 1) (q + 1)) z.toUInt64 k   -- q ones, a zero, k low bits
+  else wr (wr w 0xfffff 20) z.toUInt64 32
+
+/-- Regular value at the sticky scale: bit 32 set = regular, low 32 bits = k. -/
+@[inline] def classify (st : ByteArray) (o : Nat) (u : UInt32) : UInt64 :=
+  let e := st.get! (o + 8)
+  if e ≤ 9 then scaleOkPacked u e else 0
+
+/-- Exception payload: (e, k) with e ≤ 9, or (15, raw bits). -/
+@[inline] def exception (u : UInt32) : UInt8 × UInt32 :=
+  match findScale u 2 with
+  | some (e, k) => (e.toUInt8, k.toUInt32)
+  | none => (eRaw, u)
+
+/-- Write an exception and update the column state. -/
+@[inline] def writeExc (w : W) (st : ByteArray) (o : Nat) (u : UInt32) : W × ByteArray :=
+  let (e, v) := exception u
+  let w := wr (wr w e.toUInt64 4) v.toUInt64 32
+  let st := set32 (st.set! (o + 8) e) o v   -- for e = 15 the slot holds the raw bits
+  (w, st)
+
+/-- Reset record body: every column as an exception. The writer state travels as separate
+    arguments (`buf`, `acc`, `n`) so that the scalars stay unboxed in the loop. -/
+def encResetCols (pt : ByteArray) (po base : Nat) (c : Nat) (st : ByteArray)
+    (buf : ByteArray) (acc n : UInt64) : (fuel : Nat) → W × ByteArray
+  | 0 => ((buf, acc, n), st)
+  | fuel+1 =>
+    if c < nCols then
+      let ((buf, acc, n), st) := writeExc (buf, acc, n) st (colOff base c) (rd32 pt (po + 8 + 4*c))
+      encResetCols pt po base (c+1) st buf acc n fuel
+    else ((buf, acc, n), st)
+
+/-- Pass 1: classify every column. Writes k (or 0) into `ks`, returns the exception mask. -/
+def classifyCols (st pt : ByteArray) (po base : Nat) (c : Nat) (ks : ByteArray) (mask : UInt64) :
+    (fuel : Nat) → ByteArray × UInt64
+  | 0 => (ks, mask)
+  | fuel+1 =>
+    if c < nCols then
+      let r := classify st (colOff base c) (rd32 pt (po + 8 + 4*c))
+      if r >>> 32 == 1 then classifyCols st pt po base (c+1) (push32 ks r.toUInt32) mask fuel
+      else classifyCols st pt po base (c+1) (push32 ks 0) (mask ||| (1 <<< c.toUInt64)) fuel
+    else (ks, mask)
+
+/-- Pass 2: write every column. -/
+def encCols (pt ks : ByteArray) (po base : Nat) (mask : UInt64) (c : Nat) (st : ByteArray)
+    (buf : ByteArray) (acc n : UInt64) : (fuel : Nat) → W × ByteArray
+  | 0 => ((buf, acc, n), st)
+  | fuel+1 =>
+    if c < nCols then
+      let o := colOff base c
+      if (mask >>> c.toUInt64) &&& 1 == 0 then
+        let k := rd32 ks (4*c)
+        let z := zigzag (k - rd32 st o)
+        let a := rd32 st (o + 4)
+        let (buf, acc, n) := riceWrite (buf, acc, n) z (kparam a)
+        encCols pt ks po base mask (c+1) (set32 (set32 st o k) (o + 4) (adapt a z)) buf acc n fuel
+      else
+        let ((buf, acc, n), st) := writeExc (buf, acc, n) st o (rd32 pt (po + 8 + 4*c))
+        encCols pt ks po base mask (c+1) st buf acc n fuel
+    else ((buf, acc, n), st)
+
+/-- Encode one reading (`pt[po..po+264)`: ts i64 ‖ 64 × f32) against the state at `st[base..]`.
+    Returns the record bytes and the updated state. A reset record is written when the state is
+    invalid (byte `base` = 0). -/
+def encodeRecord (st : ByteArray) (base : Nat) (pt : ByteArray) (po : Nat) (prevTs : Int64) :
+    ByteArray × ByteArray :=
+  let ts := (rd64 pt po).toInt64
+  let w : W := (.emptyWithCapacity 80, 0, 0)
+  if st.get! base == 0 then
+    let st := resetState st base
+    let w := wr64 (wr w 1 1) ts.toUInt64
+    let (buf, acc, n) := w
+    let (w, st) := encResetCols pt po base 0 st buf acc n nCols
+    (wfinish w, st)
+  else
+    let w := wr w 0 1
+    let dts := ts - prevTs
+    let w := if dts == 1 then wr w 0 1
+      else if 2 ≤ dts && dts ≤ 16 then wr w ((1 : UInt64) ||| ((dts - 2).toUInt64 <<< 1)) 5
+      else wr64 (wr w 0x1f 5) ts.toUInt64
+    let (ks, mask) := classifyCols st pt po base 0 (.emptyWithCapacity (4 * nCols)) 0 nCols
+    let w := if mask == 0 then wr w 1 1 else wr64 (wr w 0 1) mask
+    let (buf, acc, n) := w
+    let (w, st) := encCols pt ks po base mask 0 st buf acc n nCols
+    (wfinish w, st)
+
+/-! Decoder. Output per reading (`decSize` bytes): ts i64 ‖ 64 × (e u8 ‖ v u32) where v = k for
+    e ≤ 9 and the raw float bits for e = 15. -/
+
+def decSize : Nat := 8 + 5 * nCols
+
+/-- Read a Rice code at `pos`; returns (z, new pos). -/
+@[inline] def riceRead (b : ByteArray) (pos : Nat) (k : Nat) : UInt32 × Nat :=
+  let inv := (~~~(readBits b pos 21)) &&& 0x1fffff
+  let t := if inv == 0 then 21 else (inv &&& (0 - inv)).log2.toNat   -- trailing ones
+  if t ≥ 20 then ((readBits b (pos + 20) 32).toUInt32, pos + 52)
+  else
+    let r := readBits b (pos + t + 1) k
+    (((t.toUInt64 <<< k.toUInt64) ||| r).toUInt32, pos + t + 1 + k)
+
+@[inline] def readExc (b : ByteArray) (pos : Nat) (st : ByteArray) (o : Nat) (out : ByteArray) :
+    Nat × ByteArray × ByteArray :=
+  let e := (readBits b pos 4).toUInt8
+  let v := (readBits b (pos + 4) 32).toUInt32
+  let st := set32 (st.set! (o + 8) e) o v
+  (pos + 36, st, push32 (out.push e) v)
+
+def decResetCols (b : ByteArray) (base : Nat) (c pos : Nat) (st out : ByteArray) :
+    (fuel : Nat) → Nat × ByteArray × ByteArray
+  | 0 => (pos, st, out)
+  | fuel+1 =>
+    if c < nCols then
+      let (pos, st, out) := readExc b pos st (colOff base c) out
+      decResetCols b base (c+1) pos st out fuel
+    else (pos, st, out)
+
+def decCols (b : ByteArray) (base : Nat) (mask : UInt64) (c pos : Nat) (st out : ByteArray) :
+    (fuel : Nat) → Nat × ByteArray × ByteArray
+  | 0 => (pos, st, out)
+  | fuel+1 =>
+    if c < nCols then
+      let o := colOff base c
+      if (mask >>> c.toUInt64) &&& 1 == 0 then
+        let a := rd32 st (o + 4)
+        let (z, pos) := riceRead b pos (kparam a).toNat
+        let k := rd32 st o + unzigzag z
+        let st := set32 (set32 st o k) (o + 4) (adapt a z)
+        decCols b base mask (c+1) pos st (push32 (out.push (st.get! (o + 8))) k) fuel
+      else
+        let (pos, st, out) := readExc b pos st o out
+        decCols b base mask (c+1) pos st out fuel
+    else (pos, st, out)
+
+@[inline] def rd64bits (b : ByteArray) (pos : Nat) : UInt64 :=
+  (readBits b pos 32) ||| (readBits b (pos + 32) 32 <<< 32)
+
+/-- Decode one record at bit `pos`. Returns (new pos, state, out, ts), or `none` if malformed. -/
+def decodeRecord (b : ByteArray) (pos : Nat) (st : ByteArray) (base : Nat) (prevTs : Int64)
+    (out : ByteArray) : Option (Nat × ByteArray × ByteArray × Int64) :=
+  if pos + 8 > 8 * b.size then none else
+  if readBits b pos 1 == 1 then
+    let st := resetState st base
+    let ts := (rd64bits b (pos + 1)).toInt64
+    let (pos, st, out) := decResetCols b base 0 (pos + 65) st (push64 out ts.toUInt64) nCols
+    if pos > 8 * b.size then none else some ((pos + 7) / 8 * 8, st, out, ts)
+  else if st.get! base == 0 then none
+  else
+    let pos := pos + 1
+    let (ts, pos) :=
+      if readBits b pos 1 == 0 then (prevTs + 1, pos + 1)
+      else
+        let v := readBits b (pos + 1) 4
+        if v < 15 then (prevTs + (v + 2).toInt64, pos + 5)
+        else ((rd64bits b (pos + 5)).toInt64, pos + 69)
+    let (mask, pos) := if readBits b pos 1 == 1 then ((0 : UInt64), pos + 1)
+      else (rd64bits b (pos + 1), pos + 65)
+    let (pos, st, out) := decCols b base mask 0 pos st (push64 out ts.toUInt64) nCols
+    if pos > 8 * b.size then none else some ((pos + 7) / 8 * 8, st, out, ts)
+
+/-- Only the timestamp of a record (no state needed beyond the previous ts). -/
+def recordTs (b : ByteArray) (pos : Nat) (prevTs : Int64) : Int64 :=
+  if readBits b pos 1 == 1 then ((readBits b (pos + 1) 32) ||| (readBits b (pos + 33) 32 <<< 32)).toInt64
+  else if readBits b (pos + 1) 1 == 0 then prevTs + 1
+  else
+    let v := readBits b (pos + 2) 4
+    if v < 15 then prevTs + (v + 2).toInt64
+    else ((readBits b (pos + 6) 32) ||| (readBits b (pos + 38) 32 <<< 32)).toInt64
+
+/-- Float bits of a decoded column. -/
+def colBits (e : UInt8) (v : UInt32) : UInt32 :=
+  if e ≤ 9 then decodeVal e.toNat v.toInt32 else v
+
+/-- Render the latest reading straight from a valid codec state (each column's last (e, k) or
+    raw bits) and its timestamp. -/
+def pushFromState (o : ByteArray) (st : ByteArray) (base : Nat) (ts : Int64) : ByteArray := Id.run do
+  let mut o := pushInt (pushStr o "{\"timestamp\":") ts.toInt
+  o := pushStr o ",\"sensors\":["
+  for c in [0:nCols] do
+    if c > 0 then o := o.push 44
+    let off := colOff base c
+    let e := st.get! (off + 8)
+    let v := rd32 st off
+    o := if e ≤ 9 then pushScaled o v.toInt32.toInt e.toNat else pushExact o v
+  return pushStr o "]}"
+
+/-- Render a decoded reading (at `d[p..p+decSize)`) as JSON. -/
+def pushDecoded (o : ByteArray) (d : ByteArray) (p : Nat) : ByteArray := Id.run do
+  let mut o := pushInt (pushStr o "{\"timestamp\":") (rd64 d p).toInt64.toInt
+  o := pushStr o ",\"sensors\":["
+  for c in [0:nCols] do
+    if c > 0 then o := o.push 44
+    let e := d.get! (p + 8 + 5*c)
+    let v := rd32 d (p + 9 + 5*c)
+    o := if e ≤ 9 then pushScaled o v.toInt32.toInt e.toNat else pushExact o v
+  return pushStr o "]}"
+
+end Ledger.Codec

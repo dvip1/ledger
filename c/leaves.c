@@ -72,3 +72,15 @@ LEAN_EXPORT lean_obj_res lg_random(size_t n, lean_obj_arg io) {
   }
   return lean_io_result_mk_ok(out);
 }
+
+/* truncate(2): cut a torn tail off pages.dat / pages.idx during recovery (kind B). */
+#include <unistd.h>
+LEAN_EXPORT lean_obj_res lg_truncate(b_lean_obj_arg path, uint64_t len, lean_obj_arg io) {
+  (void)io;
+  if (truncate(lean_string_cstr(path), (off_t)len) != 0)
+    return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("truncate failed")));
+  return lean_io_result_mk_ok(lean_box(0));
+}
+
+#include <time.h>
+LEAN_EXPORT uint64_t lg_unix_now(lean_obj_arg io) { (void)io; return (uint64_t)time(NULL); }

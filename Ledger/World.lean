@@ -1,6 +1,7 @@
 import Std.Data.HashMap
 import Ledger.Bytes
 import Ledger.Leaves
+import Ledger.Codec
 /-! The single owner of all mutable state, and the catalog event log (users, tokens, devices).
 
 The catalog is event-sourced: live handlers build an `Event`, apply it with `applyEvent`, and
@@ -34,8 +35,10 @@ inductive Event
   | tokRevoke (tok : Nat)
   | devReg (srno : UInt64) (tok : Nat) (key : ByteArray) (lat lon : Float) (name : String)
 
-/-- Per-device hot metadata, 16 bytes: token u32 | count u32 | lastTs i64. -/
+/-- Per-device hot metadata, 16 bytes: token u32 | seq u32 (records ever accepted) | lastTs i64. -/
 def dmetaStride : Nat := 16
+def omStride : Nat := 32
+def pageEntry : Nat := 32
 
 structure World where
   secret  : ByteArray := .empty
@@ -47,8 +50,19 @@ structure World where
   devs    : Array Dev := #[]
   keys    : ByteArray := .empty        -- 16 B per device: current AES key
   dmeta    : ByteArray := .empty        -- 16 B per device (dmetaStride)
-  /-- Readings per device, oldest first. M3: raw 264-byte records (ts i64 ‖ 64 × f32). -/
-  hist    : Array ByteArray := #[]
+  /-- Codec state per device (`Codec.stride` bytes each). -/
+  enc     : ByteArray := .empty
+  /-- The open page of each device: encoded records not yet sealed. -/
+  opens   : Array ByteArray := #[]
+  /-- Open-page metadata, 32 B per device (`omStride`): firstSeq u32 | count u32 | openSeg u32 |
+      sinceKey u32 (bit 31: page starts with a reset record) | openedAt u64 | firstTs i64. -/
+  omet    : ByteArray := .empty
+  /-- Sealed pages per device: 32-B entries off u64 | len u32 | count u16 | flags u16 |
+      firstTs i64 | lastTs i64, oldest first. -/
+  pages   : Array ByteArray := #[]
+  pagesSize : Nat := 0
+  lastDataMs : UInt64 := 0
+  nextScanMs : UInt64 := 0
   /-- Journal: current segment, bytes written to it, oldest segment still on disk. -/
   jseg    : UInt32 := 0
   jsize   : Nat := 0
@@ -64,6 +78,9 @@ def nDevs (w : World) : Nat := w.devs.size
 @[inline] def lastTs (w : World) (d : Nat) : Int64 := (rd64 w.dmeta (dmetaStride * d + 8)).toInt64
 @[inline] def setLastTs (w : World) (d : Nat) (ts : Int64) : World :=
   { w with dmeta := set64 w.dmeta (dmetaStride * d + 8) ts.toUInt64 }
+
+@[inline] def seq (w : World) (d : Nat) : UInt32 := rd32 w.dmeta (dmetaStride * d + 4)
+@[inline] def omCount (w : World) (d : Nat) : UInt32 := rd32 w.omet (omStride * d + 4)
 
 def tokRevoked (w : World) (t : Nat) : Bool := (w.toks[t]?.map (·.revoked)).getD true
 def tokOwner (w : World) (t : Nat) : Option Nat := w.toks[t]?.map (·.owner)
@@ -93,7 +110,10 @@ def applyEvent (w : World) : Event → World
                devs := w.devs.push { srno, name, lat, lon },
                keys := w.keys ++ key.extract 0 16,
                dmeta := push64 (push32 (push32 w.dmeta tok.toUInt32) 0) (0x8000000000000000 : UInt64),
-               hist := w.hist.push .empty }
+               enc := w.enc ++ Codec.emptyState,
+               opens := w.opens.push (.emptyWithCapacity 4400),
+               omet := w.omet ++ ByteArray.mk (Array.replicate omStride 0),
+               pages := w.pages.push .empty }
 
 end World
 
