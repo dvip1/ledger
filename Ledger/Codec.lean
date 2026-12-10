@@ -45,25 +45,26 @@ abbrev W := ByteArray × UInt64 × UInt64
 
 @[inline] def wr64 (w : W) (v : UInt64) : W := wr (wr w (v &&& 0xffffffff) 32) (v >>> 32) 32
 
+/-- Push the low `k` bytes of `acc`, least significant first. -/
+def pushLowBytes (buf : ByteArray) (acc : UInt64) : Nat → ByteArray
+  | 0 => buf
+  | k+1 => pushLowBytes (buf.push acc.toUInt8) (acc >>> 8) k
+
 /-- Flush pending bits, padding the last byte with zeros. -/
-def wfinish (w : W) : ByteArray := Id.run do
-  let (buf, acc, n) := w
-  let mut buf := buf
-  let mut acc := acc
-  for _ in [0:(n.toNat + 7) / 8] do
-    buf := buf.push acc.toUInt8
-    acc := acc >>> 8
-  return buf
+def wfinish (w : W) : ByteArray := pushLowBytes w.1 w.2.1 ((w.2.2.toNat + 7) / 8)
 
 /-! Bit reader -/
 
-/-- 8 bytes little-endian at `i`, zero past the end. -/
+/-- Byte `i`, or 0 past the end (no panic). -/
+@[inline] def byteZ (b : ByteArray) (i : Nat) : UInt8 := if h : i < b.size then b[i] else 0
+
+/-- Little-endian u64 at byte `i`, zero-padded past the end. -/
 @[inline] def rd64z (b : ByteArray) (i : Nat) : UInt64 :=
-  if i + 8 ≤ b.size then rd64 b i else Id.run do
-    let mut v : UInt64 := 0
-    for j in [0:8] do
-      if i + j < b.size then v := v ||| ((b.get! (i + j)).toUInt64 <<< (8 * j).toUInt64)
-    return v
+  if i + 8 ≤ b.size then rd64 b i else
+    (byteZ b i).toUInt64 ||| ((byteZ b (i+1)).toUInt64 <<< 8) ||| ((byteZ b (i+2)).toUInt64 <<< 16) |||
+    ((byteZ b (i+3)).toUInt64 <<< 24) ||| ((byteZ b (i+4)).toUInt64 <<< 32) |||
+    ((byteZ b (i+5)).toUInt64 <<< 40) ||| ((byteZ b (i+6)).toUInt64 <<< 48) |||
+    ((byteZ b (i+7)).toUInt64 <<< 56)
 
 /-- Read `width` (≤ 32) bits at bit position `pos`. -/
 @[inline] def readBits (b : ByteArray) (pos : Nat) (width : Nat) : UInt64 :=
