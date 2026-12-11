@@ -14,3 +14,5 @@ import Proofs.RetireInv
 import Proofs.Storage
 import Proofs.Access
 import Proofs.Json
+import Proofs.Frame
+import Proofs.E2E

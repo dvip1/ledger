@@ -69,7 +69,9 @@ dashboard's Proofs page is generated from the same output.
 | After an accept the device's newest timestamp is the packet's and strictly larger; replays are rejected | `accept_advances`, `replay_rejected` | proved (in-process; not across restarts) |
 | Frames written to the journal are all recovered, in order, whatever torn or garbage bytes follow | `torn_tail_safe` | proved (C CRC leaf trusted) |
 | Retirement bound is at or below every open page's journal segment | `minOpenSeg_le` | proved (one step, not the invariant across batches) |
-| `/readings` returns exactly the acknowledged readings in range | — | not proved; checked by the judge's audit |
+| Encoding a reading touches only that device's codec state | `encodeRecord_frame` | proved |
+| Within a batch, each device's sealed pages plus open page decode, through the `/readings` page decoder, to exactly its accepted readings in order, bit-exact | `batch_readback`, `decodePage_streamK` | proved (crash-free; device open page empty at batch start; page walk and IO reads of `readingsBody` not covered) |
+| `/readings` returns exactly the acknowledged readings in range | — | not proved end to end; checked by the judge's audit |
 | Replaying the journal after a crash restores every device's sequence number and newest timestamp | `replay_segment`, `recovered_lastTs_seq` | proved (journal part; the sealed-page index step is not covered) |
 | Retirement never deletes a journal segment that holds an unsealed record | `J2Inv`, `appendReading_J2`, `scan_J2`, `sealPage_J2`, `applyEvent_J2` | proved (invariant) |
 | Within a batch no record is lost, duplicated or reordered between open and sealed pages | `storage_run` | proved (crash-free, data batches) |

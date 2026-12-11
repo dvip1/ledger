@@ -85,14 +85,17 @@ def wfinish (w : W) : ByteArray := pushLowBytes w.1 w.2.1 ((w.2.2.toNat + 7) / 8
 
 @[inline] def colOff (base c : Nat) : Nat := base + 8 + 12 * c
 
+/-- Reset columns `c..` of the state at `base` (structural recursion, so proofs can follow it). -/
+def resetCols (st : ByteArray) (base : Nat) (c : Nat) : (fuel : Nat) → ByteArray
+  | 0 => st
+  | fuel+1 =>
+    if c < nCols then
+      let o := colOff base c
+      resetCols ((set32 (set32 st o 0) (o + 4) initA).set! (o + 8) eNone) base (c+1) fuel
+    else st
+
 /-- Initial (reset) column state. -/
-def resetState (st : ByteArray) (base : Nat) : ByteArray := Id.run do
-  let mut st := st.set! base 1
-  for c in [0:nCols] do
-    let o := colOff base c
-    st := set32 (set32 st o 0) (o + 4) initA
-    st := st.set! (o + 8) eNone
-  return st
+def resetState (st : ByteArray) (base : Nat) : ByteArray := resetCols (st.set! base 1) base 0 nCols
 
 /-- A fresh state region (invalid: the next record will be a reset). -/
 def emptyState : ByteArray := ByteArray.mk (Array.replicate stride 0)
