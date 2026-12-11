@@ -111,8 +111,10 @@ taskset 0,1; judge on cores 4-15).
 | Crash replay: replaying a journal segment of live batches from a recovered world in which each device is `n d` records into the segment (its `seq` = live start + `n d`, no wrap; its `lastTs` = that of its `n d`-th reading, as `applyIdxEntry_ok` sets them from its sealed pages) gives every device the live `seq` and `lastTs` after the last batch (R2 across the crash), and an open page = its open page before replay ++ its segment records after the first `n d`. Records of devices still behind the recovered state are skipped; from the catch-up point on, every record is applied | `crash_recovery`, `replay_segment_crash`, `replay_run_crash`, `status_of_count`, `replay_core_opens`, `replay_core_skip` (Proofs/Crash.lean) | PROVED. Remaining for "recovered = live at the crash": (a) the recovered world before replay meets the hypotheses: catalog replay gives the live device table, and `applyIdx` over the durable index gives `seq` = live start + number of sealed records in the segment, with `lastTs` of the last sealed one (needs: live index entries chain `firstSeq` = `seq` at seal, and the segment starts before every unsealed record, i.e. J2 at the crash); (b) the open page before replay is empty and the live open page at the crash = the device's records after its sealed ones (a live count invariant on `omet`); (c) the durability cut (journal frames and index entries durable in write order); (d) several segments in a row |
 | Live side of recovery: `OmInv` (each open page: count 0, or first record number + count = `seq`) with `SzInv` (omet/dmeta sizes) holds initially-compatible and through `appendReading`, `sealPage`, `sealWhere`, `scan`, whole runs and catalog events incl. registration (`applyEvent_omInv`); `sealPage` writes a 48-byte index entry (`idxEnt`) with `firstSeq` = the sealed count before the seal, `cnt` = the open count, `off`/`len` of the page in `pages.dat`, `lastTs` = the device's; applying that entry from a recovering world whose `seq` is that sealed count gives the live `seq` and `lastTs` right after the seal | `fullRun_omInv`, `appendReading_omInv`, `scan_omInv`, `sealPage_entry`, `sealPage_sealed`, `idxEnt_fields`, `apply_seal_entry`, `seal_then_apply` (Proofs/Chain.lean) | PROVED (one seal at a time) |
 | (a′) Index chain over a whole run: `Rel W v` (same device table; recovered `seq` + live `omCount` = live `seq`, i.e. recovered `seq` = live sealed count; recovered `lastTs` = live `lastTs` when the open count is 0). `Chains pd w o w' o'`: the run appended `k` whole 48-byte entries `E` to `pidx`, and applying them (`applyN`, from any entry boundary in any surrounding bytes, every page within `pd` bytes of `pages.dat`) from any `W` with `Rel W w` all succeed and end related to `w'`; reflexive, transitive. `applyN_add` splits entries i..n at j; `applyIdx_applyN`: `recover`'s `applyIdx` computes `applyN`'s world and reaches `n` when every entry is valid. `CntInv` (one open page per device, each < `sealBytes`, `omCount` ≤ its bytes, so the count never wraps) is kept by every step and by catalog events | `fullRun_chains`, `sealPage_chains`, `appendReading_chains`, `sealWhere_chains`, `scan_chains`, `Chains.trans`, `applyN_add`, `applyIdx_applyN`, `CntInv_init`, `applyEvent_cntInv` (Proofs/IdxRun.lean) | PROVED. Scope: one run (`fullRun`, readings + scan ticks) from a live start `v` with `OmInv`/`SzInv`/`CntInv` and a recovering `W` already related to `v`; catalog events between runs are not interleaved (recovery applies the whole catalog first). `lastTs` is tied to the live one only for devices whose open page is empty; see Next step |
+| (a″) Recovered `lastTs` at the sealed point: `Rel` now states recovered `lastTs` = `sealTs v d` (live `lastTs` if the open page is empty, else the `lastTs` field of the device's last in-memory page entry); live invariant `LtInv` (one page list per device; empty open page ⇒ `lastTs` = last entry's) kept by runs and catalog events (registration needs `dmeta` = exactly one slot per device). `HistInv b v L` over the readings `L` since a base `b`: `seq` = `b.seq + m`, `lastTs` = ts of the `m`-th reading, and either the open page started after `b` (`omCount ≤ m`, `sealTs` = ts of the `(m - omCount)`-th reading) or it is still `b`'s open page (same segment, no seal). `crash_hyps`: `Rel` + `HistInv` give exactly the `n d` hypotheses of `crash_recovery` | `fullRun_chains` (strengthened), `sealTs`, `LtInv`, `appendReading_ltInv`, `sealPage_ltInv`, `applyEvent_ltInv`, `LtInv_init`, `HistInv`, `HistInv_base`, `fullRun_hist`, `appendReading_hist`, `scan_hist`, `crash_hyps` (Proofs/IdxRun.lean, Proofs/Hist.lean) | PROVED |
+| J2 at the crash: if the first segment recovery reads is `s`, every page open at its base `b` had a segment below `s`, and at the crash `J2Inv` holds with `s ≤ lowSeg`, then every device's open page started after `b`; with `Rel` and `HistInv` this gives `crash_recovery`'s hypotheses for all devices | `open_after_base`, `crash_hyps_all` (Proofs/Hist.lean) | PROVED. The base condition (pages open at `b` name segments below `s`) is a hypothesis: it needs a live invariant "open page segment ≤ `jseg`" plus the segment increment, not proved yet |
 | (b′) Open page contents: `OpenInv v H` (each open page = concatenation of its device's last `omCount` records of history `H`, `omCount` ≤ their number) holds initially, is kept by catalog events, and over any run with `H` extended by the run's records | `fullRun_open`, `appendReading_open`, `sealPage_open`, `scan_open`, `applyEvent_open`, `OpenInv_init` (Proofs/OpenPage.lean) | PROVED |
-| W4 across crashes, Q1 full | — | NOT PROVED end to end (K5: crash fuzzer + judge -crash-test). Remaining: (a'') `lastTs` at the sealed point (see Next step); J2 at the crash places the retained segment's start before every unsealed record; (c) durability cut: journal frames and index entries durable as a prefix in write order, `pdSize` covering every durable entry's page; (d) several journal segments in a row (`crash_recovery` over a list of segments); then `readingsBody` (i)-(v) |
+| W4 across crashes, Q1 full | — | NOT PROVED end to end (K5: crash fuzzer + judge -crash-test). Remaining: bridge `crash_recovery` (liveRun batches) to `fullRun` batches with scan ticks; the base-segment invariant (open page segment ≤ `jseg`); (c) durability cut: journal frames and index entries durable as a prefix in write order, `pdSize` covering every durable entry's page; (d) several journal segments in a row (`crash_recovery` over a list of segments); then `readingsBody` (i)-(v) |
 | H1, H2 HTTP framing | — | NOT PROVED |
 
 ## Known bugs
@@ -127,36 +129,25 @@ none recorded.
   /readings and /latest against the ack log) and the judge's `-crash-test`.
 
 ## Next step
-State of the crash chain (this run): (a′) is proved for `seq` (`fullRun_chains`) and (b′) is proved
-(`fullRun_open`). The composed theorem is NOT closed. What remains, precisely:
-1. (a″) `lastTs` at the sealed point. `Rel` only fixes the recovered `lastTs` when the live open
-   count is 0. `crash_recovery` needs, for a device with `n d` > 0 sealed records in the segment,
-   recovered `lastTs` = ts of its `n d`-th reading of the segment. That value is not in the live
-   `dmeta` once the device has open records, so it needs history. Plan: (i) strengthen `Rel` with
-   `W.pages = v.pages` and `W.lastTs d = pagesTs v.pages d` (the `lastTs` field, last 8 bytes, of
-   the device's last in-memory page entry, or the registration value 0x8000000000000000 if none).
-   `applyIdxEntry` and `sealPage` append the same 32-byte entry. For that, extend `idxEnt_fields`
-   with offsets 12 (flags) and 32 (firstTs); `sealPage` keeps `pagesTs` = live `lastTs` right after
-   the seal. (ii) A live-only history invariant over `fullRun` with the run's readings `HP` from a
-   base `b`: `v.seq d = b.seq d + |devPts d HP|`, and `pagesTs v.pages d` = ts of the
-   `(|devPts d HP| - omCount)`-th reading of `d` in `HP` (or `b`'s sealed-point ts when no seal since
-   `b`). Then the hypotheses of `crash_recovery` follow with `n d = |devPts d HP| - omCount d`, using
-   `Rel` for `seq`.
-2. J2 at the crash. Show that a device with open records at the segment start `b` has sealed by
-   the crash, or that its page's segment is retained. Plan: live invariant `omet+8 ≤ jseg` for open
-   pages; at `bumpSeg` every open page then has segment < new `jseg`. With `J2Inv` at the crash
-   (`lowSeg ≤` every open page's segment), a device still open since before the first retained
-   segment `s = lowSeg` would have segment < s, a contradiction. So `omCount d ≤ |devPts d HP|`,
-   which is the `c ≤ m` case of (ii).
-3. Bridge `crash_recovery` (stated over `liveRun` batches with a fixed `now`/`ms`, no ticks) to
-   `fullRun` batches (readings, then a `scan` tick, as `batch` runs them). The journal bytes are the
-   same: `scan` does not touch `jrec` (`sealPage_jrec`).
-4. (c) Durability cut: journal frames and index entries durable as prefixes in write order, and
-   `pages.dat` covering every durable entry (`Chains` already takes `pd` as a parameter: any `pd ≥
-   pagesSize + pages written` works).
-5. (d) Several segments (`crash_recovery` folded over the retained segments in order).
-6. Compose. Catalog: recovery applies the whole catalog before `applyIdx`, while live registrations
-   interleave with runs. Needs `applyIdxEntry` to commute with registering later devices (entries
-   name only devices that already exist), or `Rel` stated for the final device table.
-7. Then `readingsBody` (i)-(v) as listed in the W4 row.
-8. Run setup.sh on the target box and repeat the capacity runs there (dev-box numbers only so far).
+State of the crash chain: (a′) `fullRun_chains`, (a″) `sealTs`/`LtInv`/`HistInv`/`crash_hyps`, (b′)
+`fullRun_open` and J2 at the crash (`open_after_base`, `crash_hyps_all`) are proved. The composed
+theorem is NOT closed. What remains, precisely:
+1. Bridge: `crash_recovery` is stated over `liveRun` batches (`SeqOk`, `liveSeq`, `payloads`,
+   `segRecs`; one fixed `now`/`ms`, no scan ticks), while the live side lemmas are over `fullRun`
+   steps. Plan: generalize `liveSeq`/`payloads`/`segRecs`/`SeqOk` so each batch ends with a `scan`
+   tick (the real `batch` order), and re-prove `replay_segment_crash` for it: `scan` keeps `dmeta`
+   (`scan_dmeta`), `devs` and `jrec` (`sealPage_jrec`), so `replay_run_crash` applies per batch
+   unchanged. Then `liveRun v o now ms rs = fullRun v o (rs.map (.rd · · now ms))` lets
+   `fullRun_hist`/`fullRun_chains` speak about the same worlds (`stepRs` = the batch readings).
+2. Base-segment invariant: live "every open page's segment ≤ `jseg`" (like `J2Inv`), so right after
+   the segment counter moves to `s` every open page names a segment < `s` (the `hb` hypothesis of
+   `open_after_base`). Note `Server.batch` also rotates `jseg` by size outside `scan`; that step must
+   be modeled (it only changes `jseg`/`jsize`).
+3. (c) Durability cut: journal frames and index entries durable as prefixes in write order, and
+   `pages.dat` covering every durable entry (`Chains` takes `pd` as a parameter).
+4. (d) Several segments (`crash_recovery` folded over the retained segments in order).
+5. Compose. Catalog: recovery applies the whole catalog before `applyIdx`, while live
+   registrations interleave with runs; needs `applyIdxEntry` to commute with registering later
+   devices, or `Rel` stated for the final device table.
+6. Then `readingsBody` (i)-(v) as listed in the W4 row.
+7. Run setup.sh on the target box and repeat the capacity runs there (dev-box numbers only so far).
