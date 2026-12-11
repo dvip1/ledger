@@ -148,4 +148,70 @@ theorem crash_recoveryG (now ms : UInt64) (sg : UInt32) (now' : UInt64) (bs : Li
   simp only [List.take_zero, dmRun] at m1 m2
   exact ⟨m1, m2, by rw [r2 d hd, (hK d hd).2]⟩
 
+theorem devRecs_length_of_tags (d : Nat) : ∀ (L rs : List (Nat × ByteArray)), L.map Prod.fst = rs.map Prod.fst →
+    (devRecs d L).length = (devPts d rs).length := by
+  intro L
+  induction L with
+  | nil => intro rs h; cases rs with
+    | nil => rfl
+    | cons _ _ => simp at h
+  | cons x t ih =>
+    intro rs h
+    cases rs with
+    | nil => simp at h
+    | cons y u =>
+      obtain ⟨e, r⟩ := x; obtain ⟨e', pt⟩ := y
+      simp only [List.map_cons, List.cons.injEq] at h
+      obtain ⟨h1, h2⟩ := h
+      subst h1
+      simp only [devRecs, devPts]
+      split <;> simp [ih u h2]
+
+/-- **Crash recovery, one segment, composed.** Live: batches `bs` chained from the segment's base
+    world `b` to the world `vf` at the crash (scans etc. between batches allowed, `ChainG`).
+    Recovery: `W` is the world after the catalog and the sealed-page index (`Rel W vf`, which
+    `fullRun_chains` gives for the index entries the run wrote), and the segment file holds the
+    batches' journal frames followed by anything (`T`: torn or garbage tail). Assume the live
+    history invariants `HistInv b vf` (from `fullRun_hist`) and `OpenInv vf` (from `fullRun_open`,
+    history ending with the segment's records), J2 at the crash (`J2Inv vf`, first segment `s ≤
+    lowSeg`, pages open at `b` name segments below `s`), and no `seq` wrap. Then replaying the
+    segment as `recover` does gives every device exactly the live `seq` and `lastTs` at the crash,
+    and an open page = its recovered open page before replay ++ its live open page at the crash.
+    Scope: one journal segment; durability of exactly these frames and of the index entries behind
+    `Rel` is assumed, not derived from the write order. -/
+theorem crash_segment (now ms : UInt64) (sg : UInt32) (now' : UInt64) (bs : List Batch) (A T : ByteArray)
+    (W b vf : World) (L0 : List (Nat × ByteArray)) (s : UInt32)
+    (hok : ChainG now ms b bs vf) (hR : Rel W vf) (hbv : b.devs = vf.devs)
+    (hbz : dmetaStride * b.nDevs ≤ b.dmeta.size)
+    (H : HistInv b vf (allRsG bs)) (hO : OpenInv vf (L0 ++ segRecsG now ms bs))
+    (hb : ∀ e, e < b.nDevs → b.omCount e ≠ 0 → rd32 b.omet (omStride * e + 8) < s)
+    (hj : J2Inv vf) (hs : s ≤ vf.lowSeg)
+    (hops : ∀ x ∈ allRsG bs, x.1 < W.opens.size)
+    (hnw : ∀ d, d < vf.nDevs → (b.seq d).toNat + (devPts d (allRsG bs)).length < 2 ^ 32) :
+    let R := replayEntries W (A ++ (frames (payloadsG now ms bs) ++ T)) sg now' (entries A.size (payloadsG now ms bs))
+    ∀ d, d < W.nDevs → R.seq d = vf.seq d ∧ R.lastTs d = vf.lastTs d ∧ R.opens[d]! = W.opens[d]! ++ vf.opens[d]! := by
+  intro R d hd
+  obtain ⟨hWv, hwz, _, _⟩ := hR
+  have hWn : W.nDevs = vf.nDevs := by unfold World.nDevs; rw [hWv]
+  have hbn : b.nDevs = vf.nDevs := by unfold World.nDevs; rw [hbv]
+  have hC := crash_hyps_all W vf b (allRsG bs) s ⟨hWv, hwz, by assumption, by assumption⟩ H hbn hb hj hs
+  have hdv : d < vf.nDevs := by rw [← hWn]; exact hd
+  have hfirst := open_after_base b vf (allRsG bs) d s hdv H hbn hb hj hs
+  have main := crash_recoveryG now ms sg now' bs A T W b vf
+    (fun d => (devPts d (allRsG bs)).length - (vf.omCount d).toNat) (by rw [hWv, hbv]) hwz hbz hok hops
+    (fun d hd' => by
+      have hd'' : d < vf.nDevs := by rw [← hWn]; exact hd'
+      obtain ⟨c1, c2, c3⟩ := hC d hd''
+      exact ⟨c1, by have := hnw d hd''; omega, c2, c3⟩) d hd
+  obtain ⟨m1, m2, m3⟩ := main
+  refine ⟨m1, m2, ?_⟩
+  rw [m3]
+  congr 1
+  obtain ⟨o1, o2⟩ := hO d hdv
+  rw [o2, devRecs_append, List.length_append]
+  have hlen := devRecs_length_of_tags d (segRecsG now ms bs) (allRsG bs) (segRecsG_tags now ms bs)
+  rw [hlen, show (devRecs d L0).length + (devPts d (allRsG bs)).length - (vf.omCount d).toNat =
+      (devRecs d L0).length + ((devPts d (allRsG bs)).length - (vf.omCount d).toNat) by omega, List.drop_append,
+    List.drop_of_length_le (l := devRecs d L0) (by omega), List.nil_append, Nat.add_sub_cancel_left]
+
 end Ledger.Proofs
