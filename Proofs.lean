@@ -24,3 +24,4 @@ import Proofs.Crash
 import Proofs.QueryFull
 import Proofs.Chain
 import Proofs.IdxRun
+import Proofs.OpenPage
