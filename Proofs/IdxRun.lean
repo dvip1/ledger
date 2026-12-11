@@ -356,4 +356,159 @@ theorem appendReading_chains (pd : Nat) (v : World) (o : Out) (d : Nat) (pt : By
     · refine (B _ ?_ ?_ ?_).2.2.2.2 <;> rfl
     all_goals first | rfl | assumption
 
+/-! Scans and whole runs -/
+
+theorem Rel_congr {W v v' : World} (h : Rel W v) (hd : v'.devs = v.devs) (ho : v'.omet = v.omet)
+    (hm : v'.dmeta = v.dmeta) : Rel W v' := by
+  unfold Rel World.nDevs World.seq World.omCount World.lastTs at *
+  rw [hd, ho, hm]; exact h
+
+theorem CntInv_congr {v v' : World} (h : CntInv v) (hd : v'.devs = v.devs) (ho : v'.omet = v.omet)
+    (hp : v'.opens = v.opens) : CntInv v' := by
+  unfold CntInv World.nDevs World.omCount at *
+  rw [hd, ho, hp]; exact h
+
+theorem Chains.congr_right {pd : Nat} {w w1 w2 : World} {o o1 : Out} (h : Chains pd w o w1 o1)
+    (hd : w2.devs = w1.devs) (ho : w2.omet = w1.omet) (hm : w2.dmeta = w1.dmeta) (hp : w2.pagesSize = w1.pagesSize) :
+    Chains pd w o w2 o1 := by
+  obtain ⟨a, b, k, E, s, p, c⟩ := h
+  exact ⟨by rw [hp, a], b, k, E, s, p, fun hpd W hW P Q i hP =>
+    let r := c (by rw [hp] at hpd; exact hpd) W hW P Q i hP; ⟨r.1, Rel_congr r.2 hd ho hm⟩⟩
+
+theorem Chains.congr_left {pd : Nat} {w w1 w' : World} {o o' : Out} (h : Chains pd w1 o w' o')
+    (hd : w1.devs = w.devs) (ho : w1.omet = w.omet) (hm : w1.dmeta = w.dmeta) (hp : w1.pagesSize = w.pagesSize) :
+    Chains pd w o w' o' := by
+  obtain ⟨a, b, k, E, s, p, c⟩ := h
+  exact ⟨by rw [a, hp], b, k, E, s, p, fun hpd W hW P Q i hP => c hpd W (Rel_congr hW hd ho hm) P Q i hP⟩
+
+theorem sealWhere_chains (pd : Nat) (now : UInt64) (all : Bool) : ∀ (fuel : Nat) (w : World) (o : Out) (d : Nat),
+    OmInv w → SzInv w → CntInv w →
+    Chains pd w o (sealWhere w o now all d fuel).1 (sealWhere w o now all d fuel).2 ∧ CntInv (sealWhere w o now all d fuel).1 := by
+  intro fuel
+  induction fuel with
+  | zero => intro w o d _ _ hc; exact ⟨Chains.refl pd w o, hc⟩
+  | succ f ih =>
+    intro w o d h hs hc
+    unfold sealWhere
+    split
+    · next hd =>
+      dsimp only
+      split
+      · have hn : (sealPage w o d).1.nDevs = w.nDevs := by unfold World.nDevs; rw [sealPage_devs]
+        obtain ⟨c1, c2⟩ := ih _ _ (d + 1) (sealPage_omInv w o d h hs) (sealPage_szInv w o d hs)
+          (sealPage_cntInv w o d hd h hs hc)
+        exact ⟨Chains.trans (sealPage_chains pd w o d hd h hs) c1, c2⟩
+      · exact ih w o (d + 1) h hs hc
+    · exact ⟨Chains.refl pd w o, hc⟩
+
+theorem bumpSeg_pagesSize (w : World) (q : Bool) : (bumpSeg w q).pagesSize = w.pagesSize := by
+  unfold bumpSeg; split <;> rfl
+
+theorem raiseLow_pagesSize (w : World) : (raiseLow w).pagesSize = w.pagesSize := by
+  unfold raiseLow; dsimp only; split <;> rfl
+
+theorem sealWhere_pagesSize (now : UInt64) (all : Bool) : ∀ (fuel : Nat) (w : World) (o : Out) (d : Nat),
+    (sealWhere w o now all d fuel).1.pagesSize = w.pagesSize := by
+  intro fuel
+  induction fuel with
+  | zero => intro w o d; rfl
+  | succ f ih =>
+    intro w o d
+    unfold sealWhere
+    split
+    · dsimp only; split
+      · rw [ih, sealPage_pagesSize]
+      · exact ih _ _ _
+    · rfl
+
+set_option maxRecDepth 10000 in
+theorem scan_chains (pd : Nat) (w : World) (o : Out) (now ms : UInt64) (h : OmInv w) (hs : SzInv w) (hc : CntInv w) :
+    Chains pd w o (scan w o now ms).1 (scan w o now ms).2 ∧ CntInv (scan w o now ms).1 := by
+  unfold scan
+  split
+  · exact ⟨Chains.refl pd w o, hc⟩
+  · dsimp only
+    obtain ⟨c1, c2⟩ := sealWhere_chains pd now (decide (ms - w.lastDataMs ≥ quietMs))
+      (({ w with nextScanMs := ms + 1000 } : World).nDevs) { w with nextScanMs := ms + 1000 } o 0 h hs hc
+    generalize sealWhere _ _ _ _ _ _ = r at c1 c2
+    have e1 := raiseLow_om (bumpSeg r.1 (decide (ms - w.lastDataMs ≥ quietMs)))
+    have e2 := bumpSeg_om r.1 (decide (ms - w.lastDataMs ≥ quietMs))
+    refine ⟨Chains.congr_right (Chains.congr_left c1 rfl rfl rfl rfl) (by rw [e1.2.2, e2.2.2]) (by rw [e1.1, e2.1])
+      (by rw [e1.2.1, e2.2.1]) (by rw [raiseLow_pagesSize, bumpSeg_pagesSize]), CntInv_congr c2 (by rw [e1.2.2, e2.2.2])
+      (by rw [e1.1, e2.1]) (by rw [raiseLow_opens, bumpSeg_opens])⟩
+
+/-- **(a′) The index chain over a run.** Over any interleaving of accepted readings (registered
+    devices) and scan ticks, the `pages.idx` bytes the run appends are `k` whole entries; applied
+    (as `applyIdx` does, from any entry boundary, whatever surrounds them, every page inside
+    `pages.dat`) from a world related to the live start, they all succeed and give a world related
+    to the live end: every device's recovered `seq` = its live sealed count, and its recovered
+    `lastTs` = the live one when its open page is empty. `CntInv` is kept along the way. -/
+theorem fullRun_chains (pd : Nat) : ∀ (steps : List Step) (v : World) (o : Out), OmInv v → SzInv v → CntInv v →
+    (∀ x ∈ steps, x.devLt v.nDevs) →
+    Chains pd v o (fullRun v o steps).1 (fullRun v o steps).2 ∧ CntInv (fullRun v o steps).1 := by
+  intro steps
+  induction steps with
+  | nil => intro v o _ _ hc _; exact ⟨Chains.refl pd v o, hc⟩
+  | cons x t ih =>
+    intro v o h hs hc hall
+    cases x with
+    | tick now ms =>
+      obtain ⟨a, b⟩ := scan_omInv v o now ms h hs
+      obtain ⟨c1, c2⟩ := scan_chains pd v o now ms h hs hc
+      have hn : (scan v o now ms).1.nDevs = v.nDevs := by
+        unfold scan; split
+        · rfl
+        · dsimp only; unfold World.nDevs
+          rw [(raiseLow_om _).2.2, (bumpSeg_om _ _).2.2, (sealWhere_J2_devs _ _ _ _ _ _)]
+      obtain ⟨d1, d2⟩ := ih _ _ a b c2 (fun y hy => by rw [hn]; exact hall y (by simp [hy]))
+      exact ⟨Chains.trans c1 d1, d2⟩
+    | rd e pt now ms =>
+      have he : e < v.nDevs := hall (.rd e pt now ms) (by simp)
+      obtain ⟨a, b⟩ := appendReading_omInv v o e pt now ms he h hs
+      obtain ⟨c1, c2⟩ := appendReading_chains pd v o e pt now ms he h hs hc
+      have hn : (appendReading v o e pt now ms).1.nDevs = v.nDevs := by unfold World.nDevs; rw [appendReading_devs]
+      obtain ⟨d1, d2⟩ := ih _ _ a b c2 (fun y hy => by rw [hn]; exact hall y (by simp [hy]))
+      exact ⟨Chains.trans c1 d1, d2⟩
+
+/-- `CntInv` holds for a fresh world and is kept by catalog events (a new device gets an empty
+    open page with count 0). -/
+theorem CntInv_init (w : World) (hd : w.nDevs = 0) (ho : w.opens.size = 0) : CntInv w :=
+  ⟨by rw [hd, ho], fun d h => absurd h (by omega)⟩
+
+theorem applyEvent_cntInv (w : World) (ev : Event) (hs : SzInv w) (h : CntInv w) : CntInv (w.applyEvent ev) := by
+  cases ev with
+  | signup email salt hash =>
+    simp only [World.applyEvent]
+    by_cases hc : w.emails.contains email = true
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hc)]; exact h
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hc)]; exact h
+  | tokNew owner secret name => exact h
+  | tokRevoke t => exact h
+  | devReg srno tok key lat lon name =>
+    simp only [World.applyEvent]
+    split
+    · unfold CntInv World.nDevs World.omCount at *
+      dsimp only
+      simp only [Array.size_modify]
+      exact h
+    · unfold CntInv SzInv World.nDevs World.omCount at *
+      dsimp only
+      refine ⟨by simp only [Array.size_push]; rw [h.1], fun d' hd' => ?_⟩
+      simp only [Array.size_push] at hd'
+      by_cases hn : d' = w.devs.size
+      · subst hn
+        rw [hs.1, rd32_append_right, rd32_zeros omStride 4 (by unfold omStride; omega),
+          show (w.opens.push (ByteArray.emptyWithCapacity 4400))[w.devs.size]! = ByteArray.emptyWithCapacity 4400 by
+            rw [← h.1]; simp]
+        simp only [ByteArray.emptyWithCapacity, sealBytes]
+        exact ⟨by simp, by decide⟩
+      · have hlt : d' < w.devs.size := by omega
+        have hm : omStride * d' + 32 ≤ w.omet.size := by
+          have := Nat.mul_le_mul_left omStride (show d' + 1 ≤ w.devs.size by omega); rw [hs.1] at this; unfold omStride at *; omega
+        have hlo : d' < w.opens.size := by rw [h.1]; exact hlt
+        rw [rd32_append_left _ _ _ (by unfold omStride at *; omega),
+          show (w.opens.push (ByteArray.emptyWithCapacity 4400))[d']! = w.opens[d']! by
+            simp [getElem!_pos, hlo, Array.getElem_push_lt, Nat.lt_succ_of_lt hlo]]
+        exact h.2 d' hlt
+
 end Ledger.Proofs
