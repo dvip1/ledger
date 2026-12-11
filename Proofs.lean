@@ -18,3 +18,5 @@ import Proofs.Frame
 import Proofs.E2E
 import Proofs.EncInv
 import Proofs.Query
+import Proofs.ScanStore
+import Proofs.RecoverIdx

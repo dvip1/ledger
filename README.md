@@ -71,9 +71,11 @@ dashboard's Proofs page is generated from the same output.
 | Retirement bound is at or below every open page's journal segment | `minOpenSeg_le` | proved (one step, not the invariant across batches) |
 | Encoding a reading touches only that device's codec state | `encodeRecord_frame` | proved |
 | Within a batch, each device's sealed pages plus open page decode, through the `/readings` page decoder started from `emptyState`, to exactly its accepted readings in order, bit-exact | `query_readback`, `batch_readback`, `decodePage_streamK` | proved (crash-free; device starts the batch with an empty open page and an invalidated codec state; page walk and IO reads of `readingsBody` not covered) |
+| `scan`'s age and quiet seals also lose, duplicate or reorder nothing | `storage_full` | proved (crash-free) |
+| Recovery skips journal records already in sealed pages; each sealed-page index entry restores its device's sequence number and newest timestamp | `replay_below_sealed`, `applyIdxEntry_ok`, `applyIdx_other` | proved (per step) |
 | Unused codec-state bytes stay zero | `EncInv`, `liveRun_encInv`, `scan_encInv`, `applyEvent_encInv` | proved |
 | `/readings` returns exactly the acknowledged readings in range | — | not proved end to end; checked by the judge's audit |
-| Replaying the journal after a crash restores every device's sequence number and newest timestamp | `replay_segment`, `recovered_lastTs_seq` | proved (journal part; the sealed-page index step is not covered) |
+| Replaying the journal after a crash restores every device's sequence number and newest timestamp | `replay_segment`, `recovered_lastTs_seq` | proved (journal part; index step proved per entry, not chained) |
 | Retirement never deletes a journal segment that holds an unsealed record | `J2Inv`, `appendReading_J2`, `scan_J2`, `sealPage_J2`, `applyEvent_J2` | proved (invariant) |
 | Within a batch no record is lost, duplicated or reordered between open and sealed pages | `storage_run` | proved (crash-free, data batches) |
 | Rendered decimals parse back to exactly the mantissa and scale | `parseDecimal_pushScaled` | proved |
