@@ -21,8 +21,14 @@ theorem stride_eq : stride = 776 := by unfold stride; rw [nCols_eq]
 def Agree (st : ByteArray) (base : Nat) (s : ByteArray) : Prop :=
   s.size = stride ∧ base + stride ≤ st.size ∧ ∀ i, i < stride → st.get! (base + i) = s.get! i
 
+/-- Offsets of a region that the codec reads or writes: byte 0 (valid flag) and bytes 0..8 of each
+    12-byte column slot. -/
+def Used (i : Nat) : Prop := i = 0 ∨ (8 ≤ i ∧ (i - 8) % 12 < 9 ∧ i < stride)
+
+/-- `st'` equals `st` outside the region at `base` and at the region's unused offsets. -/
 def Frame (st st' : ByteArray) (base : Nat) : Prop :=
-  st'.size = st.size ∧ ∀ i, (i < base ∨ base + stride ≤ i) → st'.get! i = st.get! i
+  st'.size = st.size ∧ ∀ i, ((i < base ∨ base + stride ≤ i) ∨ (base ≤ i ∧ ¬ Used (i - base))) →
+    st'.get! i = st.get! i
 
 theorem Frame.refl (st : ByteArray) (base : Nat) : Frame st st base := ⟨rfl, fun _ _ => rfl⟩
 
@@ -42,24 +48,30 @@ theorem agree_rd32 {st s : ByteArray} {base : Nat} (h : Agree st base s) (x : Na
     show base + x + 2 = base + (x + 2) by omega, agree_get h (x+2) (by omega),
     show base + x + 3 = base + (x + 3) by omega, agree_get h (x+3) (by omega)]
 
-theorem agree_set {st s : ByteArray} {base : Nat} (h : Agree st base s) (x : Nat) (hx : x < stride) (v : UInt8) :
+theorem agree_set {st s : ByteArray} {base : Nat} (h : Agree st base s) (x : Nat) (hx : x < stride) (v : UInt8)
+    (hu : Used x) :
     Agree (st.set! (base + x) v) base (s.set! x v) ∧ Frame st (st.set! (base + x) v) base := by
   obtain ⟨h1, h2, h3⟩ := h
   refine ⟨⟨by rw [size_setB]; exact h1, by rw [size_setB]; exact h2, fun i hi => ?_⟩,
-    ⟨size_setB _ _ _, fun i hi => get!_set!_ne _ _ _ _ (by omega)⟩⟩
+    ⟨size_setB _ _ _, fun i hi => get!_set!_ne _ _ _ _ (fun heq => ?_)⟩⟩
+  rotate_left
+  · rcases hi with hi | ⟨_, hn⟩
+    · omega
+    · apply hn; rw [← heq, Nat.add_sub_cancel_left]; exact hu
   by_cases hix : i = x
   · subst hix
     rw [get!_set!_self _ _ _ (by omega), get!_set!_self _ _ _ (by omega)]
   · rw [get!_set!_ne _ _ _ _ (by omega), get!_set!_ne _ _ _ _ (by omega)]
     exact h3 i hi
 
-theorem agree_set32 {st s : ByteArray} {base : Nat} (h : Agree st base s) (x : Nat) (hx : x + 4 ≤ stride) (v : UInt32) :
+theorem agree_set32 {st s : ByteArray} {base : Nat} (h : Agree st base s) (x : Nat) (hx : x + 4 ≤ stride) (v : UInt32)
+    (hu : ∀ k, k < 4 → Used (x + k)) :
     Agree (set32 st (base + x) v) base (set32 s x v) ∧ Frame st (set32 st (base + x) v) base := by
   unfold set32
-  obtain ⟨a1, f1⟩ := agree_set h x (by omega) v.toUInt8
-  obtain ⟨a2, f2⟩ := agree_set a1 (x+1) (by omega) (v >>> 8).toUInt8
-  obtain ⟨a3, f3⟩ := agree_set a2 (x+2) (by omega) (v >>> 16).toUInt8
-  obtain ⟨a4, f4⟩ := agree_set a3 (x+3) (by omega) (v >>> 24).toUInt8
+  obtain ⟨a1, f1⟩ := agree_set h x (by omega) v.toUInt8 (hu 0 (by omega))
+  obtain ⟨a2, f2⟩ := agree_set a1 (x+1) (by omega) (v >>> 8).toUInt8 (hu 1 (by omega))
+  obtain ⟨a3, f3⟩ := agree_set a2 (x+2) (by omega) (v >>> 16).toUInt8 (hu 2 (by omega))
+  obtain ⟨a4, f4⟩ := agree_set a3 (x+3) (by omega) (v >>> 24).toUInt8 (hu 3 (by omega))
   simp only [show base + x + 1 = base + (x + 1) by omega, show base + x + 2 = base + (x + 2) by omega,
     show base + x + 3 = base + (x + 3) by omega]
   exact ⟨a4, f1.trans (f2.trans (f3.trans f4))⟩
@@ -68,6 +80,14 @@ theorem colOff_eq (base c : Nat) : colOff base c = base + colOff 0 c := by unfol
 
 theorem colOff_lt (c : Nat) (hc : c < nCols) : colOff 0 c + 12 ≤ stride := by
   unfold colOff; rw [stride_eq]; rw [nCols_eq] at hc; omega
+
+theorem used_col (c : Nat) (hc : c < nCols) (k : Nat) (hk : k < 9) : Used (colOff 0 c + k) := by
+  unfold Used colOff; right; rw [stride_eq]; rw [nCols_eq] at hc; omega
+
+theorem used_col4 (c : Nat) (hc : c < nCols) (j : Nat) (hj : j ≤ 4) : ∀ k, k < 4 → Used (colOff 0 c + j + k) :=
+  fun k hk => by rw [Nat.add_assoc]; exact used_col c hc _ (by omega)
+
+theorem used_col8 (c : Nat) (hc : c < nCols) : Used (colOff 0 c + 8) := used_col c hc 8 (by omega)
 
 /-! The column passes -/
 
@@ -99,8 +119,8 @@ theorem writeExc_agree {st s : ByteArray} {base : Nat} (h : Agree st base s) (w 
   dsimp only
   refine ⟨rfl, ?_⟩
   rw [colOff_eq base c, Nat.add_assoc]
-  obtain ⟨a1, f1⟩ := agree_set h (colOff 0 c + 8) (by omega) (exception u).1
-  obtain ⟨a2, f2⟩ := agree_set32 a1 (colOff 0 c) (by omega) (exception u).2
+  obtain ⟨a1, f1⟩ := agree_set h (colOff 0 c + 8) (by omega) (exception u).1 (used_col8 c hc)
+  obtain ⟨a2, f2⟩ := agree_set32 a1 (colOff 0 c) (by omega) (exception u).2 (by simpa using used_col4 c hc 0 (by omega))
   exact ⟨a2, f1.trans f2⟩
 
 theorem encCols_agree (pt ks : ByteArray) (po : Nat) (mask : UInt64) (base : Nat) :
@@ -121,9 +141,9 @@ theorem encCols_agree (pt ks : ByteArray) (po : Nat) (mask : UInt64) (base : Nat
       split
       · rw [colOff_eq base c, agree_rd32 h _ (by omega), show base + colOff 0 c + 4 = base + (colOff 0 c + 4) by omega,
           agree_rd32 h _ (by omega)]
-        obtain ⟨a1, f1⟩ := agree_set32 h (colOff 0 c) (by omega) (rd32 ks (4 * c))
+        obtain ⟨a1, f1⟩ := agree_set32 h (colOff 0 c) (by omega) (rd32 ks (4 * c)) (by simpa using used_col4 c hc 0 (by omega))
         obtain ⟨a2, f2⟩ := agree_set32 a1 (colOff 0 c + 4) (by omega)
-          (adapt (rd32 s (colOff 0 c + 4)) (zigzag (rd32 ks (4 * c) - rd32 s (colOff 0 c))))
+          (adapt (rd32 s (colOff 0 c + 4)) (zigzag (rd32 ks (4 * c) - rd32 s (colOff 0 c)))) (used_col4 c hc 4 (by omega))
         rw [← Nat.add_assoc] at a2 f2
         obtain ⟨r1, r2, r3⟩ := ih (c+1) _ _ _ _ _ a2
         exact ⟨r1, r2, f1.trans (f2.trans r3)⟩
@@ -177,9 +197,9 @@ theorem resetCols_agree (base : Nat) : ∀ fuel c (st s : ByteArray), Agree st b
       have hl := colOff_lt c hc
       dsimp only
       rw [colOff_eq base c]
-      obtain ⟨a1, f1⟩ := agree_set32 h (colOff 0 c) (by omega) 0
-      obtain ⟨a2, f2⟩ := agree_set32 a1 (colOff 0 c + 4) (by omega) initA
-      obtain ⟨a3, f3⟩ := agree_set a2 (colOff 0 c + 8) (by omega) eNone
+      obtain ⟨a1, f1⟩ := agree_set32 h (colOff 0 c) (by omega) 0 (by simpa using used_col4 c hc 0 (by omega))
+      obtain ⟨a2, f2⟩ := agree_set32 a1 (colOff 0 c + 4) (by omega) initA (used_col4 c hc 4 (by omega))
+      obtain ⟨a3, f3⟩ := agree_set a2 (colOff 0 c + 8) (by omega) eNone (used_col8 c hc)
       simp only [← Nat.add_assoc] at a2 f2 a3 f3
       obtain ⟨r1, r2⟩ := ih (c+1) _ _ a3
       exact ⟨r1, f1.trans (f2.trans (f3.trans r2))⟩
@@ -188,7 +208,7 @@ theorem resetCols_agree (base : Nat) : ∀ fuel c (st s : ByteArray), Agree st b
 theorem resetState_agree {st s : ByteArray} {base : Nat} (h : Agree st base s) :
     Agree (resetState st base) base (resetState s 0) ∧ Frame st (resetState st base) base := by
   unfold resetState
-  obtain ⟨a1, f1⟩ := agree_set h 0 (by rw [stride_eq]; omega) 1
+  obtain ⟨a1, f1⟩ := agree_set h 0 (by rw [stride_eq]; omega) 1 (Or.inl rfl)
   rw [Nat.add_zero] at a1 f1
   obtain ⟨r1, r2⟩ := resetCols_agree base nCols 0 _ _ a1
   exact ⟨r1, f1.trans r2⟩

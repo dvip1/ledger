@@ -132,7 +132,7 @@ theorem appendReading_enc (v : World) (o : Out) (d : Nat) (pt : ByteArray) (now 
 
 theorem agree_other {st st' s : ByteArray} {bd be : Nat} (h : Agree st bd s) (hf : Frame st st' be)
     (hdis : bd + stride ≤ be ∨ be + stride ≤ bd) : Agree st' bd s :=
-  ⟨h.1, by rw [hf.1]; exact h.2.1, fun i hi => by rw [hf.2 _ (by omega)]; exact h.2.2 i hi⟩
+  ⟨h.1, by rw [hf.1]; exact h.2.1, fun i hi => by rw [hf.2 _ (Or.inl (by omega))]; exact h.2.2 i hi⟩
 
 theorem agree_extract (st : ByteArray) (base : Nat) (h : base + stride ≤ st.size) :
     Agree st base (st.extract base (base + stride)) := by
@@ -215,7 +215,7 @@ theorem run_device (now ms : UInt64) (d : Nat) : ∀ (rs : List (Nat × ByteArra
         · exact ⟨false, by rw [h1]; exact r2⟩
         · refine ⟨true, ?_⟩
           rw [h1]
-          have := (agree_set r2 0 (by rw [stride_eq]; omega) 0).1
+          have := (agree_set r2 0 (by rw [stride_eq]; omega) 0 (Or.inl rfl)).1
           rw [Nat.add_zero] at this
           exact this
       obtain ⟨p', hag'⟩ := hnext
@@ -231,8 +231,10 @@ theorem run_device (now ms : UInt64) (d : Nat) : ∀ (rs : List (Nat × ByteArra
         · exact agree_other hag hf (disj d e hed)
         · have hf2 : Frame v.enc ((encodeRecord v.enc (Codec.stride * e) pt 0 (v.lastTs e)).2.set! (Codec.stride * e) 0)
               (Codec.stride * e) := by
-            refine hf.trans ⟨size_setB _ _ _, fun i hi => get!_set!_ne _ _ _ _ (by
-              have hs := stride_eq; revert hi; generalize Codec.stride * e = B; intro hi; omega)⟩
+            refine hf.trans ⟨size_setB _ _ _, fun i hi => get!_set!_ne _ _ _ _ (fun heq => ?_)⟩
+            rcases hi with hi | ⟨_, hn⟩
+            · have hs := stride_eq; revert hi heq; generalize Codec.stride * e = B; intro heq hi; omega
+            · exact hn (Or.inl (by omega))
           exact agree_other hag hf2 (disj d e hed)
       obtain ⟨fl, h1, h2, h3⟩ := ih _ _ s p hsz' hag'
       refine ⟨fl, h1, h2, ?_⟩
@@ -262,9 +264,6 @@ theorem batch_readback (now ms : UInt64) (rs : List (Nat × ByteArray)) (v : Wor
 
 /-! Starting the decoder from `emptyState`: unused state bytes -/
 
-/-- Bytes of a region that the codec reads or writes: byte 0 (valid flag) and bytes 0..8 of each
-    12-byte column slot. -/
-def Used (i : Nat) : Prop := i = 0 ∨ (8 ≤ i ∧ (i - 8) % 12 < 9 ∧ i < stride)
 
 /-- Unused bytes of a region are zero. -/
 def UnusedZero (s : ByteArray) : Prop := s.size = stride ∧ ∀ i, i < stride → ¬ Used i → s.get! i = 0
