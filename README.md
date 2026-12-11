@@ -75,6 +75,7 @@ dashboard's Proofs page is generated from the same output.
 | Recovery skips journal records already in sealed pages; each sealed-page index entry restores its device's sequence number and newest timestamp | `replay_below_sealed`, `applyIdxEntry_ok`, `applyIdx_other` | proved (per step) |
 | After a crash, replaying the journal from the state the sealed-page index gives restores every device's sequence number, newest timestamp and open page to the live values | `crash_recovery` | proved, given that the index-derived state is the live state at the device's last sealed record (not yet proved from the live side) |
 | The same with `scan`'s age and quiet seals during the run | `query_readback_full` | proved (crash-free; page walk of `readingsBody` not covered) |
+| Each seal's index entry continues the device's record numbering, so applying it at recovery restores the live sequence number and newest timestamp after that seal | `seal_then_apply`, `fullRun_omInv` | proved (one seal at a time) |
 | Unused codec-state bytes stay zero | `EncInv`, `liveRun_encInv`, `scan_encInv`, `applyEvent_encInv` | proved |
 | `/readings` returns exactly the acknowledged readings in range | — | not proved end to end; checked by the judge's audit |
 | Replaying the journal after a crash restores every device's sequence number and newest timestamp | `replay_segment`, `recovered_lastTs_seq` | proved (journal part; index step proved per entry, not chained) |
