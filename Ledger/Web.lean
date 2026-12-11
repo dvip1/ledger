@@ -4,4 +4,4 @@ namespace Ledger.Web
 def indexHtml : ByteArray := (include_str "../web/index.html").toUTF8
 def proofsTxt : ByteArray := (include_str "../web/proofs.txt").toUTF8
 end Ledger.Web
--- assets: 566ec078a86f6137
+-- assets: a36997531df3988e
