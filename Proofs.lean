@@ -21,3 +21,4 @@ import Proofs.Query
 import Proofs.ScanStore
 import Proofs.RecoverIdx
 import Proofs.Crash
+import Proofs.QueryFull
