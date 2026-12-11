@@ -25,3 +25,4 @@ import Proofs.QueryFull
 import Proofs.Chain
 import Proofs.IdxRun
 import Proofs.OpenPage
+import Proofs.Hist
