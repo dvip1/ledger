@@ -50,6 +50,7 @@
 'Ledger.Proofs.rd64_mid' [propext, Quot.sound] 
 'Ledger.Proofs.apply_seal_entry' [propext, Classical.choice, Quot.sound, rd32_push32_eq._native.bv_decide.ax_1_8, rd32_set32_self._native.bv_decide.ax_1_15, rd64_set64_self._native.bv_decide.ax_1_7, u64_split._native.bv_decide.ax_1_5] 
 'Ledger.Proofs.seal_then_apply' [propext, Classical.choice, Quot.sound, rd32_push32_eq._native.bv_decide.ax_1_8, rd32_set32_self._native.bv_decide.ax_1_15, rd64_set64_self._native.bv_decide.ax_1_7, u64_split._native.bv_decide.ax_1_5] 
+'Ledger.Proofs.applyEvent_omInv' [propext, Classical.choice, Quot.sound] 
 'Ledger.Proofs.unzigzag_zigzag' [propext, Classical.choice, Quot.sound, unzigzag_zigzag._native.bv_decide.ax_1_6] 
 'Ledger.Proofs.add_sub_wrap' [propext, Quot.sound] 
 'Ledger.Proofs.decodeVal_scaleOk' [propext, Classical.choice, Quot.sound] 

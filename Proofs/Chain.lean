@@ -357,4 +357,51 @@ theorem seal_then_apply (w : World) (o : Out) (d : Nat) (W : World) (P Q : ByteA
     (rd64 w.dmeta (dmetaStride * d + 8)) hdW hd32 hc hpd hrec hWz
   exact ⟨r1, by rw [r2, hseq, hsum], by rw [r3, hlts]; rfl, r4⟩
 
+/-- **(b′) Registration keeps `OmInv`/`SzInv`.** A new device starts with an empty open page
+    (zeroed `omet` slot); re-registration only rewrites the token field of `dmeta`. -/
+theorem applyEvent_omInv (w : World) (ev : Event) (h : OmInv w) (hs : SzInv w) :
+    OmInv (w.applyEvent ev) ∧ SzInv (w.applyEvent ev) := by
+  cases ev with
+  | signup email salt hash =>
+    simp only [World.applyEvent]
+    by_cases hc : w.emails.contains email = true
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true hc)]; exact ⟨h, hs⟩
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false hc)]; exact ⟨h, hs⟩
+  | tokNew owner secret name => exact ⟨h, hs⟩
+  | tokRevoke t => exact ⟨h, hs⟩
+  | devReg srno tok key lat lon name =>
+    simp only [World.applyEvent]
+    split
+    · next d _ =>
+      unfold OmInv SzInv World.nDevs World.omCount World.seq omFirst at *
+      dsimp only
+      simp only [Array.size_modify]
+      refine ⟨fun d' hd' => ?_, hs.1, by rw [size_set32]; exact hs.2⟩
+      unfold dmetaStride at *
+      rw [rd32_set32_ne _ _ _ _ (by omega)]
+      exact h d' hd'
+    · unfold OmInv SzInv World.nDevs World.omCount World.seq omFirst at *
+      dsimp only
+      have hz : (ByteArray.mk (Array.replicate omStride (0 : UInt8))).size = omStride := by
+        show (Array.replicate omStride (0 : UInt8)).size = omStride; simp
+      have hp : ∀ (b : ByteArray), (push64 (push32 (push32 b tok.toUInt32) 0) (0x8000000000000000 : UInt64)).size = b.size + 16 := by
+        intro b; rw [size_push64', size_push32, size_push32]
+      refine ⟨fun d' hd' => ?_, by simp only [Array.size_push, ByteArray.size_append, hz]; rw [← hs.1]; unfold omStride; omega,
+        by rw [hp, Array.size_push]; unfold dmetaStride at *; omega⟩
+      simp only [Array.size_push] at hd'
+      by_cases hn : d' = w.devs.size
+      · subst hn; left
+        rw [hs.1, rd32_append_right]
+        exact rd32_zeros omStride 4 (by unfold omStride; omega)
+      · have hlt : d' < w.devs.size := by omega
+        have hm : omStride * d' + 32 ≤ w.omet.size := by
+          have := Nat.mul_le_mul_left omStride (show d' + 1 ≤ w.devs.size by omega); rw [hs.1] at this; unfold omStride at *; omega
+        have hdm : dmetaStride * d' + 16 ≤ w.dmeta.size := by
+          have := Nat.mul_le_mul_left dmetaStride (show d' + 1 ≤ w.devs.size by omega); unfold dmetaStride at *; omega
+        unfold omStride dmetaStride at *
+        rw [rd32_append_left _ _ _ (by omega), rd32_append_left _ _ _ (by omega),
+          rd32_push64_lt _ _ _ (by rw [size_push32, size_push32]; omega), rd32_push32_lt _ _ _ (by rw [size_push32]; omega),
+          rd32_push32_lt _ _ _ (by omega)]
+        exact h d' hlt
+
 end Ledger.Proofs
