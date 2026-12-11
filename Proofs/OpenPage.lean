@@ -154,7 +154,7 @@ theorem scan_open (w : World) (o : Out) (now ms : UInt64) (H : List (Nat × Byte
     before, then afterwards every open page is its device's last `omCount` records of `H` followed
     by the run's records. -/
 theorem fullRun_open : ∀ (steps : List Step) (v : World) (o : Out) (H : List (Nat × ByteArray)),
-    OmInv v → SzInv v → CntInv v → OpenInv v H → (∀ x ∈ steps, x.devLt v.nDevs) →
+    OmInv v → SzInv v → CL v → OpenInv v H → (∀ x ∈ steps, x.devLt v.nDevs) →
     OpenInv (fullRun v o steps).1 (H ++ fullRecs v o steps) := by
   intro steps
   induction steps with
@@ -177,7 +177,7 @@ theorem fullRun_open : ∀ (steps : List Step) (v : World) (o : Out) (H : List (
       obtain ⟨a, b⟩ := appendReading_omInv v o e pt now ms he h hs
       have c := (appendReading_chains 0 v o e pt now ms he h hs hc).2
       have hn : (appendReading v o e pt now ms).1.nDevs = v.nDevs := by unfold World.nDevs; rw [appendReading_devs]
-      have := ih _ (appendReading v o e pt now ms).2 _ a b c (appendReading_open v o e pt now ms H he h hs hc hI)
+      have := ih _ (appendReading v o e pt now ms).2 _ a b c (appendReading_open v o e pt now ms H he h hs hc.1 hI)
         (fun y hy => by rw [hn]; exact hall y (by simp [hy]))
       simpa [fullRun, fullRecs, stepW, List.append_assoc] using this
 
